@@ -4,7 +4,7 @@ Mobile client for Chatski, built with React Native, TypeScript, Expo SDK 57, and
 
 ## Requirements
 
-- Node.js 22.13 or newer
+- Node.js 22.13+ or 24.3+ (LTS releases)
 - npm
 - An Android emulator, iOS Simulator, physical device, or supported web browser
 
