@@ -4,7 +4,7 @@ Status values: `todo`, `in progress`, `done`, `blocked`.
 
 | # | Status | Task |
 |---|---|---|
-| 1 | todo | Project baseline: clean the Expo template, document commands, add project scripts |
+| 1 | done | Project baseline: clean the Expo template, document commands, add project scripts |
 | 2 | todo | Code quality: ESLint flat config, Prettier, formatting and typecheck scripts |
 | 3 | todo | Environment configuration: typed API URL and HTTP-to-WebSocket URL handling |
 | 4 | todo | Testing foundation: Jest, React Native Testing Library, fixtures and API mocks |
