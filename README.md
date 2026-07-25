@@ -33,6 +33,22 @@ npm run web
 Android and iOS commands require the corresponding local development tools. From the Expo
 development server, you can also open the app on a physical device.
 
+## Code quality
+
+Run the code quality checks:
+
+```bash
+npm run lint
+npm run format:check
+npm run typecheck
+```
+
+Format supported project files:
+
+```bash
+npm run format
+```
+
 ## Project structure
 
 - `src/app` — Expo Router route files

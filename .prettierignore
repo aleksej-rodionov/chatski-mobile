@@ -1,0 +1,14 @@
+.expo
+dist
+node_modules
+package-lock.json
+assets/expo.icon
+
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+*.mp4
+*.ttf
+*.svg
