@@ -17,6 +17,15 @@ const httpUrlSchema = z
       return z.NEVER;
     }
 
+    if (url.hash) {
+      context.addIssue({
+        code: 'custom',
+        message: 'EXPO_PUBLIC_API_URL must not contain a URL fragment',
+      });
+
+      return z.NEVER;
+    }
+
     return url.toString().replace(/\/$/, '');
   });
 

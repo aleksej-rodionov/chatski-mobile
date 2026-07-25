@@ -36,4 +36,11 @@ describe('createEnvironment', () => {
       /EXPO_PUBLIC_API_URL must use http:\/\/ or https:\/\//,
     );
   });
+
+  it('rejects a URL fragment', () => {
+    assert.throws(
+      () => createEnvironment('https://api.example.com/#dev'),
+      /EXPO_PUBLIC_API_URL must not contain a URL fragment/,
+    );
+  });
 });
