@@ -7,7 +7,7 @@ Status values: `todo`, `in progress`, `done`, `blocked`.
 | 1   | done   | Project baseline: clean the Expo template, document commands, add project scripts    |
 | 2   | done   | Code quality: ESLint flat config, Prettier, formatting and typecheck scripts         |
 | 3   | done   | Environment configuration: typed API URL and HTTP-to-WebSocket URL handling          |
-| 4   | todo   | Testing foundation: Jest, React Native Testing Library, fixtures and API mocks       |
+| 4   | done   | Testing foundation: Jest, React Native Testing Library, fixtures and API mocks       |
 | 5   | todo   | Domain contracts: user, conversation, participant, message, cursor and API error     |
 | 6   | todo   | REST client: JSON/204 handling, query parameters, cancellation and normalized errors |
 | 7   | todo   | Secure session storage with Expo SecureStore                                         |
