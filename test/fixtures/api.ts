@@ -1,14 +1,6 @@
-type ApiErrorBody = {
-  error: {
-    code: string;
-    message: string;
-    requestId: string;
-  };
-};
+import type {ApiErrorDto} from '@/domain';
 
-export function createApiErrorFixture(
-  overrides: Partial<ApiErrorBody['error']> = {},
-): ApiErrorBody {
+export function createApiErrorFixture(overrides: Partial<ApiErrorDto['error']> = {}): ApiErrorDto {
   return {
     error: {
       code: 'TEST_ERROR',
