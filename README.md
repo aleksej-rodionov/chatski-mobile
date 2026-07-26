@@ -47,6 +47,7 @@ Run the code quality checks:
 ```bash
 npm run lint
 npm run format:check
+npm test
 npm run typecheck
 ```
 
@@ -56,10 +57,29 @@ Format supported project files:
 npm run format
 ```
 
+## Testing
+
+Run the Jest test suite once:
+
+```bash
+npm test
+```
+
+Run tests in watch mode while developing:
+
+```bash
+npm run test:watch
+```
+
+Keep tests next to the code they cover using the `*.test.ts` or `*.test.tsx` suffix. Shared test
+setup, fixtures, and API mock helpers live under `test/`. Prefer behavior-focused tests for
+critical flows over snapshots or coverage targets.
+
 ## Project structure
 
 - `src/app` — Expo Router route files
 - `assets` — application icons, splash screen, and web favicon
+- `test` — shared test setup, fixtures, and API mock helpers
 - `docs/PROJECT.md` — product, backend, and architecture decisions
 - `docs/ROADMAP.md` — implementation order and current progress
 
