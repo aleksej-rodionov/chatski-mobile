@@ -16,6 +16,13 @@ Install dependencies:
 npm install
 ```
 
+Create the local environment file and set the backend URL to the address reachable from your
+simulator or physical device:
+
+```bash
+cp .env.example .env
+```
+
 Start the Expo development server:
 
 ```bash
