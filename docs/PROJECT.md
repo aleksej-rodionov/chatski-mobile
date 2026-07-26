@@ -13,6 +13,7 @@ Never invent API endpoints or response fields.
 
 ## Current platform baseline
 
+- Supported platforms: Android and iOS. Web is not a supported target.
 - Expo 57
 - React Native 0.86
 - React 19.2

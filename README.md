@@ -6,7 +6,7 @@ Mobile client for Chatski, built with React Native, TypeScript, Expo SDK 57, and
 
 - Node.js 22.13+ or 24.3+ (LTS releases)
 - npm
-- An Android emulator, iOS Simulator, physical device, or supported web browser
+- An Android emulator, iOS Simulator, or physical device
 
 ## Setup
 
@@ -34,7 +34,6 @@ Run the app on a specific platform:
 ```bash
 npm run android
 npm run ios
-npm run web
 ```
 
 Android and iOS commands require the corresponding local development tools. From the Expo
@@ -78,7 +77,7 @@ critical flows over snapshots or coverage targets.
 ## Project structure
 
 - `src/app` — Expo Router route files
-- `assets` — application icons, splash screen, and web favicon
+- `assets` — application icons and splash screen
 - `test` — shared test setup, fixtures, and API mock helpers
 - `docs/PROJECT.md` — product, backend, and architecture decisions
 - `docs/ROADMAP.md` — implementation order and current progress

@@ -10,7 +10,7 @@ Status values: `todo`, `in progress`, `done`, `blocked`.
 | 4   | done   | Testing foundation: Jest, React Native Testing Library, fixtures and API mocks       |
 | 5   | done   | Domain contracts: user, conversation, participant, message, cursor and API error     |
 | 6   | done   | REST client: JSON/204 handling, query parameters, cancellation and normalized errors |
-| 7   | todo   | Secure session storage with Expo SecureStore                                         |
+| 7   | done   | Secure session storage with Expo SecureStore                                         |
 | 8   | todo   | Single-flight refresh-token rotation and authenticated request retry                 |
 | 9   | todo   | Auth navigation shell with bootstrap and protected routes                            |
 | 10  | todo   | Registration, resend verification and verify-email deep link                         |
