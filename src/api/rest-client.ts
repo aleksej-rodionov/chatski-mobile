@@ -114,6 +114,10 @@ export class RestClient {
     try {
       return (await response.json()) as T;
     } catch (error) {
+      if (isAbortError(error)) {
+        throw error;
+      }
+
       throw new RestClientError({
         cause: error,
         code: 'INVALID_RESPONSE',
@@ -128,7 +132,11 @@ export class RestClient {
 
     try {
       body = await response.json();
-    } catch {
+    } catch (error) {
+      if (isAbortError(error)) {
+        throw error;
+      }
+
       return new RestClientError({
         code: 'HTTP_ERROR',
         message: `Request failed with status ${response.status}`,

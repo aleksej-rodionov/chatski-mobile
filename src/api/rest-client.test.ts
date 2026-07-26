@@ -96,6 +96,26 @@ describe('RestClient', () => {
     );
   });
 
+  it('preserves AbortError while parsing a successful response', async () => {
+    const abortError = Object.assign(new Error('Aborted'), {name: 'AbortError'});
+    const response = createResponse(undefined);
+    jest.mocked(response.json).mockRejectedValue(abortError);
+    const fetchImplementation = jest.fn().mockResolvedValue(response);
+    const client = createClient(fetchImplementation);
+
+    await expect(client.request('/messages')).rejects.toBe(abortError);
+  });
+
+  it('preserves AbortError while parsing an error response', async () => {
+    const abortError = Object.assign(new Error('Aborted'), {name: 'AbortError'});
+    const response = createResponse(undefined, 401);
+    jest.mocked(response.json).mockRejectedValue(abortError);
+    const fetchImplementation = jest.fn().mockResolvedValue(response);
+    const client = createClient(fetchImplementation);
+
+    await expect(client.request('/messages')).rejects.toBe(abortError);
+  });
+
   it('normalizes backend API errors', async () => {
     const body = createApiErrorFixture({
       code: 'UNAUTHORIZED',
