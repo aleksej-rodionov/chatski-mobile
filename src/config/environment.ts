@@ -26,6 +26,15 @@ const httpUrlSchema = z
       return z.NEVER;
     }
 
+    if (url.search) {
+      context.addIssue({
+        code: 'custom',
+        message: 'EXPO_PUBLIC_API_URL must not contain query parameters',
+      });
+
+      return z.NEVER;
+    }
+
     return url.toString().replace(/\/$/, '');
   });
 

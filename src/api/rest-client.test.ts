@@ -1,3 +1,5 @@
+import {z} from 'zod';
+
 import {createApiErrorFixture} from '../../test/fixtures/api';
 import {RestClient, RestClientError} from './rest-client';
 
@@ -22,7 +24,11 @@ describe('RestClient', () => {
     const fetchImplementation = jest.fn().mockResolvedValue(response);
     const client = createClient(fetchImplementation);
 
-    await expect(client.request<{id: string}>('/users/me')).resolves.toEqual({id: 'user-1'});
+    const result = client.request('/users/me', {
+      responseSchema: z.object({id: z.string()}),
+    });
+
+    await expect(result).resolves.toEqual({id: 'user-1'});
     expect(fetchImplementation).toHaveBeenCalledWith(
       'https://api.example.com/v1/users/me',
       expect.objectContaining({headers: expect.any(Headers)}),
@@ -34,7 +40,7 @@ describe('RestClient', () => {
     const fetchImplementation = jest.fn().mockResolvedValue(response);
     const client = createClient(fetchImplementation);
 
-    await expect(client.request<void>('/auth/logout', {method: 'POST'})).resolves.toBeUndefined();
+    await expect(client.request('/auth/logout', {method: 'POST'})).resolves.toBeUndefined();
     expect(response.json).not.toHaveBeenCalled();
   });
 
@@ -172,6 +178,21 @@ describe('RestClient', () => {
     const client = createClient(fetchImplementation);
 
     await expect(client.request('/users/me')).rejects.toMatchObject({
+      code: 'INVALID_RESPONSE',
+      status: 200,
+    });
+  });
+
+  it('normalizes successful JSON that does not match the response schema', async () => {
+    const response = createResponse({id: 42});
+    const fetchImplementation = jest.fn().mockResolvedValue(response);
+    const client = createClient(fetchImplementation);
+
+    const request = client.request('/users/me', {
+      responseSchema: z.object({id: z.string()}),
+    });
+
+    await expect(request).rejects.toMatchObject({
       code: 'INVALID_RESPONSE',
       status: 200,
     });

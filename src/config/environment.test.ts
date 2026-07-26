@@ -31,4 +31,10 @@ describe('createEnvironment', () => {
       'EXPO_PUBLIC_API_URL must not contain a URL fragment',
     );
   });
+
+  it('rejects query parameters', () => {
+    expect(() => createEnvironment('https://api.example.com/v1?tenant=acme')).toThrow(
+      'EXPO_PUBLIC_API_URL must not contain query parameters',
+    );
+  });
 });

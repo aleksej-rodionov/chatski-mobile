@@ -1,4 +1,5 @@
 import {apiErrorSchema} from '@/domain';
+import type {ZodType} from 'zod';
 
 type QueryPrimitive = boolean | number | string;
 
@@ -6,9 +7,10 @@ export type QueryValue = QueryPrimitive | null | undefined | readonly QueryPrimi
 
 export type QueryParameters = Readonly<Record<string, QueryValue>>;
 
-export type RestRequestOptions = Omit<RequestInit, 'body'> & {
+export type RestRequestOptions<T = unknown> = Omit<RequestInit, 'body'> & {
   json?: unknown;
   query?: QueryParameters;
+  responseSchema?: ZodType<T>;
 };
 
 type RestClientOptions = {
@@ -71,8 +73,13 @@ export class RestClient {
     this.fetch = fetchImplementation;
   }
 
-  async request<T>(path: string, options: RestRequestOptions = {}): Promise<T> {
-    const {headers: inputHeaders, json, query, ...requestInit} = options;
+  async request<T>(
+    path: string,
+    options: RestRequestOptions<T> & {responseSchema: ZodType<T>},
+  ): Promise<T>;
+  async request(path: string, options?: RestRequestOptions): Promise<unknown>;
+  async request(path: string, options: RestRequestOptions = {}): Promise<unknown> {
+    const {headers: inputHeaders, json, query, responseSchema, ...requestInit} = options;
     const url = new URL(path.replace(/^\//, ''), this.baseUrl);
     const headers = new Headers(inputHeaders);
 
@@ -108,11 +115,13 @@ export class RestClient {
     }
 
     if (response.status === 204) {
-      return undefined as T;
+      return undefined;
     }
 
     try {
-      return (await response.json()) as T;
+      const body: unknown = await response.json();
+
+      return responseSchema ? responseSchema.parse(body) : body;
     } catch (error) {
       if (isAbortError(error)) {
         throw error;
