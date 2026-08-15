@@ -74,4 +74,42 @@ describe('SecureSessionStorage', () => {
 
     expect(secureStore.deleteItemAsync).toHaveBeenCalledWith('chatski.session.v1');
   });
+
+  it('replaces tokens only when the stored session matches', async () => {
+    const secureStore = createSecureStore();
+    const rotatedTokens = {accessToken: 'new-access', refreshToken: 'new-refresh'};
+    secureStore.getItemAsync.mockResolvedValue(JSON.stringify(tokens));
+    secureStore.setItemAsync.mockResolvedValue();
+    const storage = new SecureSessionStorage(secureStore);
+    const snapshot = await storage.snapshot();
+
+    await expect(storage.replace(snapshot, rotatedTokens)).resolves.toBe(true);
+    expect(secureStore.setItemAsync).toHaveBeenCalledWith(
+      'chatski.session.v1',
+      JSON.stringify(rotatedTokens),
+    );
+
+    secureStore.setItemAsync.mockClear();
+    await expect(
+      storage.replace({...snapshot, tokens: {...tokens, refreshToken: 'different'}}, rotatedTokens),
+    ).resolves.toBe(false);
+    expect(secureStore.setItemAsync).not.toHaveBeenCalled();
+  });
+
+  it('clears tokens only when the stored session matches', async () => {
+    const secureStore = createSecureStore();
+    secureStore.getItemAsync.mockResolvedValue(JSON.stringify(tokens));
+    secureStore.deleteItemAsync.mockResolvedValue();
+    const storage = new SecureSessionStorage(secureStore);
+    const snapshot = await storage.snapshot();
+
+    await expect(storage.clearIfMatches(snapshot)).resolves.toBe(true);
+    expect(secureStore.deleteItemAsync).toHaveBeenCalledWith('chatski.session.v1');
+
+    secureStore.deleteItemAsync.mockClear();
+    await expect(
+      storage.clearIfMatches({...snapshot, tokens: {...tokens, accessToken: 'different'}}),
+    ).resolves.toBe(false);
+    expect(secureStore.deleteItemAsync).not.toHaveBeenCalled();
+  });
 });
