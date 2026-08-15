@@ -16,6 +16,12 @@ Install dependencies:
 npm install
 ```
 
+This also installs the Lefthook Git hooks. If hooks need to be restored manually, run:
+
+```bash
+npm run prepare
+```
+
 Create the local environment file and set the backend URL to the address reachable from your
 simulator or physical device:
 
@@ -54,6 +60,13 @@ Format supported project files:
 
 ```bash
 npm run format
+```
+
+Before every commit, Lefthook runs the Prettier check, ESLint with zero warnings allowed, and the
+TypeScript typecheck in parallel. Run the hook manually with:
+
+```bash
+npx lefthook run pre-commit --all-files
 ```
 
 ## Testing
