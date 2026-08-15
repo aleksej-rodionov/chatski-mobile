@@ -25,11 +25,31 @@ function createResponse(body: unknown, status = 200) {
 function createStorage(tokens: SessionTokens | null = initialTokens) {
   let storedTokens = tokens;
 
+  const matches = (expected: SessionTokens) =>
+    storedTokens?.accessToken === expected.accessToken &&
+    storedTokens.refreshToken === expected.refreshToken;
+
   return {
     clear: jest.fn(async () => {
       storedTokens = null;
     }),
     restore: jest.fn(async () => storedTokens),
+    replace: jest.fn(async (expected: SessionTokens, nextTokens: SessionTokens) => {
+      if (!matches(expected)) {
+        return false;
+      }
+
+      storedTokens = nextTokens;
+      return true;
+    }),
+    clearIfMatches: jest.fn(async (expected: SessionTokens) => {
+      if (!matches(expected)) {
+        return false;
+      }
+
+      storedTokens = null;
+      return true;
+    }),
     save: jest.fn(async (nextTokens: SessionTokens) => {
       storedTokens = nextTokens;
     }),
@@ -55,6 +75,15 @@ function getAuthorization(fetchImplementation: jest.MockedFunction<typeof fetch>
   const headers = fetchImplementation.mock.calls[call][1]?.headers as Headers;
 
   return headers.get('authorization');
+}
+
+async function waitForFetchCalls(
+  fetchImplementation: jest.MockedFunction<typeof fetch>,
+  count: number,
+) {
+  while (fetchImplementation.mock.calls.length < count) {
+    await Promise.resolve();
+  }
 }
 
 describe('AuthenticatedRestClient', () => {
@@ -98,7 +127,7 @@ describe('AuthenticatedRestClient', () => {
     );
     expect(getAuthorization(fetchImplementation, 0)).toBe('Bearer old-access-token');
     expect(getAuthorization(fetchImplementation, 2)).toBe('Bearer new-access-token');
-    expect(storage.save).toHaveBeenCalledWith(rotatedTokens);
+    expect(storage.replace).toHaveBeenCalledWith(initialTokens, rotatedTokens);
   });
 
   it('shares one refresh across concurrent 401 responses', async () => {
@@ -138,7 +167,62 @@ describe('AuthenticatedRestClient', () => {
     expect(
       fetchImplementation.mock.calls.filter(([url]) => String(url).endsWith('/auth/refresh')),
     ).toHaveLength(1);
-    expect(storage.save).toHaveBeenCalledTimes(1);
+    expect(storage.replace).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not restore logged-out session when refresh succeeds later', async () => {
+    let resolveRefresh!: (response: Response) => void;
+    const refreshResponse = new Promise<Response>(resolve => {
+      resolveRefresh = resolve;
+    });
+    const fetchImplementation = jest
+      .fn()
+      .mockResolvedValueOnce(createResponse({error: {}}, 401))
+      .mockReturnValueOnce(refreshResponse);
+    const storage = createStorage();
+    const {client} = createClient(fetchImplementation, storage);
+
+    const request = client.request('/users/me');
+    await waitForFetchCalls(fetchImplementation, 2);
+    await storage.clear();
+    resolveRefresh(createResponse(rotatedTokens));
+
+    await expect(request).rejects.toMatchObject({code: 'SESSION_CHANGED'});
+    await expect(storage.restore()).resolves.toBeNull();
+  });
+
+  it('does not clear a new login when stale refresh fails', async () => {
+    let resolveRefresh!: (response: Response) => void;
+    const refreshResponse = new Promise<Response>(resolve => {
+      resolveRefresh = resolve;
+    });
+    const fetchImplementation = jest
+      .fn()
+      .mockResolvedValueOnce(createResponse({error: {}}, 401))
+      .mockReturnValueOnce(refreshResponse);
+    const storage = createStorage();
+    const {client} = createClient(fetchImplementation, storage);
+    const newLoginTokens = {
+      accessToken: 'other-access-token',
+      refreshToken: 'other-refresh-token',
+    };
+
+    const request = client.request('/users/me');
+    await waitForFetchCalls(fetchImplementation, 2);
+    await storage.save(newLoginTokens);
+    resolveRefresh(
+      createResponse(
+        createApiErrorFixture({
+          code: 'INVALID_REFRESH_TOKEN',
+          message: 'Invalid or expired refresh token',
+          requestId: 'request-refresh',
+        }),
+        401,
+      ),
+    );
+
+    await expect(request).rejects.toMatchObject({code: 'INVALID_REFRESH_TOKEN'});
+    await expect(storage.restore()).resolves.toEqual(newLoginTokens);
   });
 
   it('reuses tokens already rotated by another request instead of refreshing again', async () => {
@@ -169,7 +253,7 @@ describe('AuthenticatedRestClient', () => {
     await expect(client.request('/users/me')).rejects.toMatchObject({status: 401});
 
     expect(fetchImplementation).toHaveBeenCalledTimes(1);
-    expect(storage.save).not.toHaveBeenCalled();
+    expect(storage.replace).not.toHaveBeenCalled();
   });
 
   it('clears the session and preserves the refresh failure', async () => {
@@ -190,8 +274,8 @@ describe('AuthenticatedRestClient', () => {
       requestId: 'request-refresh',
       status: 401,
     });
-    expect(storage.clear).toHaveBeenCalledTimes(1);
-    expect(storage.save).not.toHaveBeenCalled();
+    expect(storage.clearIfMatches).toHaveBeenCalledWith(initialTokens);
+    expect(storage.replace).not.toHaveBeenCalled();
   });
 
   it('does not refresh or retry a second 401', async () => {
@@ -214,6 +298,6 @@ describe('AuthenticatedRestClient', () => {
     await expect(client.request('/users/me')).rejects.toMatchObject({status: 500});
 
     expect(fetchImplementation).toHaveBeenCalledTimes(1);
-    expect(storage.save).not.toHaveBeenCalled();
+    expect(storage.replace).not.toHaveBeenCalled();
   });
 });

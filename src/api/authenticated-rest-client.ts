@@ -10,9 +10,9 @@ const refreshResponseSchema = z.object({
 });
 
 type SessionStorage = {
-  clear(): Promise<void>;
+  clearIfMatches(expected: SessionTokens): Promise<boolean>;
+  replace(expected: SessionTokens, tokens: SessionTokens): Promise<boolean>;
   restore(): Promise<SessionTokens | null>;
-  save(tokens: SessionTokens): Promise<void>;
 };
 
 type AuthenticatedRestClientOptions = {
@@ -21,7 +21,7 @@ type AuthenticatedRestClientOptions = {
 };
 
 export class AuthenticatedRestClient {
-  private refreshPromise: Promise<SessionTokens> | null = null;
+  private readonly refreshPromises = new Map<string, Promise<SessionTokens>>();
 
   constructor({restClient, storage = sessionStorage}: AuthenticatedRestClientOptions) {
     this.restClient = restClient;
@@ -55,35 +55,48 @@ export class AuthenticatedRestClient {
       const refreshedSession =
         currentSession.accessToken !== session.accessToken
           ? currentSession
-          : await this.refresh(session.refreshToken);
+          : await this.refresh(session);
 
       return this.requestWithAccessToken(path, options, refreshedSession.accessToken);
     }
   }
 
-  private refresh(refreshToken: string): Promise<SessionTokens> {
-    if (this.refreshPromise === null) {
-      this.refreshPromise = this.rotateTokens(refreshToken).finally(() => {
-        this.refreshPromise = null;
-      });
+  private refresh(session: SessionTokens): Promise<SessionTokens> {
+    const existingPromise = this.refreshPromises.get(session.refreshToken);
+
+    if (existingPromise !== undefined) {
+      return existingPromise;
     }
 
-    return this.refreshPromise;
+    const promise = this.rotateTokens(session).finally(() => {
+      this.refreshPromises.delete(session.refreshToken);
+    });
+    this.refreshPromises.set(session.refreshToken, promise);
+
+    return promise;
   }
 
-  private async rotateTokens(refreshToken: string): Promise<SessionTokens> {
+  private async rotateTokens(session: SessionTokens): Promise<SessionTokens> {
     try {
       const tokens = await this.restClient.request('/auth/refresh', {
-        json: {refreshToken},
+        json: {refreshToken: session.refreshToken},
         method: 'POST',
         responseSchema: refreshResponseSchema,
       });
 
-      await this.storage.save(tokens);
+      const replaced = await this.storage.replace(session, tokens);
+
+      if (!replaced) {
+        throw new RestClientError({
+          code: 'SESSION_CHANGED',
+          message: 'The session changed while the access token was refreshing',
+          status: null,
+        });
+      }
 
       return tokens;
     } catch (error) {
-      await this.storage.clear();
+      await this.storage.clearIfMatches(session);
       throw error;
     }
   }
