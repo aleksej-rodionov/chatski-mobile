@@ -14,6 +14,7 @@ type SessionStorage = {
   clear(): Promise<void>;
   restore(): Promise<SessionTokens | null>;
   save(tokens: SessionTokens): Promise<void>;
+  subscribe(listener: (tokens: SessionTokens | null) => void): () => void;
 };
 
 type SessionContextValue = {
@@ -35,6 +36,11 @@ export function SessionProvider({children, storage = sessionStorage}: SessionPro
 
   useEffect(() => {
     let isMounted = true;
+    const unsubscribe = storage.subscribe(tokens => {
+      if (isMounted) {
+        setSessionState(tokens);
+      }
+    });
 
     void storage
       .restore()
@@ -56,6 +62,7 @@ export function SessionProvider({children, storage = sessionStorage}: SessionPro
 
     return () => {
       isMounted = false;
+      unsubscribe();
     };
   }, [storage]);
 

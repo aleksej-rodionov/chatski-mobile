@@ -15,16 +15,27 @@ export type SessionSnapshot = {
   tokens: SessionTokens | null;
 };
 
+export type SessionListener = (tokens: SessionTokens | null) => void;
+
 type SecureKeyValueStore = Pick<
   typeof SecureStore,
   'deleteItemAsync' | 'getItemAsync' | 'setItemAsync'
 >;
 
 export class SecureSessionStorage {
+  private readonly listeners = new Set<SessionListener>();
   private operationQueue: Promise<unknown> = Promise.resolve();
   private revision = 0;
 
   constructor(private readonly store: SecureKeyValueStore = SecureStore) {}
+
+  subscribe(listener: SessionListener): () => void {
+    this.listeners.add(listener);
+
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
 
   async save(tokens: SessionTokens): Promise<void> {
     const validatedTokens = sessionTokensSchema.parse(tokens);
@@ -32,6 +43,7 @@ export class SecureSessionStorage {
     await this.runExclusive(async () => {
       await this.store.setItemAsync(SESSION_STORAGE_KEY, JSON.stringify(validatedTokens));
       this.revision += 1;
+      this.publish(validatedTokens);
     });
   }
 
@@ -58,6 +70,7 @@ export class SecureSessionStorage {
       }
 
       await this.store.setItemAsync(SESSION_STORAGE_KEY, JSON.stringify(validatedTokens));
+      this.publish(validatedTokens);
       return true;
     });
   }
@@ -72,6 +85,7 @@ export class SecureSessionStorage {
 
       await this.store.deleteItemAsync(SESSION_STORAGE_KEY);
       this.revision += 1;
+      this.publish(null);
       return true;
     });
   }
@@ -80,6 +94,7 @@ export class SecureSessionStorage {
     await this.runExclusive(async () => {
       await this.store.deleteItemAsync(SESSION_STORAGE_KEY);
       this.revision += 1;
+      this.publish(null);
     });
   }
 
@@ -95,6 +110,7 @@ export class SecureSessionStorage {
     } catch {
       await this.store.deleteItemAsync(SESSION_STORAGE_KEY);
       this.revision += 1;
+      this.publish(null);
       return null;
     }
   }
@@ -105,6 +121,10 @@ export class SecureSessionStorage {
     }
 
     return left.accessToken === right.accessToken && left.refreshToken === right.refreshToken;
+  }
+
+  private publish(tokens: SessionTokens | null): void {
+    this.listeners.forEach(listener => listener(tokens));
   }
 
   private runExclusive<T>(operation: () => Promise<T>): Promise<T> {

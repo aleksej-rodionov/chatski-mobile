@@ -10,10 +10,19 @@ const tokens: SessionTokens = {
 };
 
 function createStorage(restoredSession: SessionTokens | null = null) {
+  const listeners = new Set<(tokens: SessionTokens | null) => void>();
+
   return {
     clear: jest.fn<Promise<void>, []>().mockResolvedValue(),
     restore: jest.fn<Promise<SessionTokens | null>, []>().mockResolvedValue(restoredSession),
     save: jest.fn<Promise<void>, [SessionTokens]>().mockResolvedValue(),
+    subscribe: jest.fn((listener: (tokens: SessionTokens | null) => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    }),
+    publish(session: SessionTokens | null) {
+      listeners.forEach(listener => listener(session));
+    },
   };
 }
 
@@ -66,6 +75,24 @@ describe('SessionProvider', () => {
       await result.current.clearSession();
     });
     expect(storage.clear).toHaveBeenCalled();
+    expect(result.current.session).toBeNull();
+  });
+
+  it('synchronizes when another storage consumer clears the session', async () => {
+    const storage = createStorage(tokens);
+    const wrapper = ({children}: PropsWithChildren) => (
+      <SessionProvider storage={storage}>{children}</SessionProvider>
+    );
+    const {result} = await renderHook(() => useSession(), {wrapper});
+
+    await waitFor(() => {
+      expect(result.current.session).toEqual(tokens);
+    });
+
+    await act(async () => {
+      storage.publish(null);
+    });
+
     expect(result.current.session).toBeNull();
   });
 
