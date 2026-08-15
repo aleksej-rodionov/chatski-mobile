@@ -178,6 +178,44 @@ describe('AuthenticatedRestClient', () => {
     expect(storage.replace).toHaveBeenCalledTimes(1);
   });
 
+  it('aborts one caller waiting for refresh without cancelling the shared refresh', async () => {
+    let resolveRefresh!: (response: Response) => void;
+    const refreshResponse = new Promise<Response>(resolve => {
+      resolveRefresh = resolve;
+    });
+    const fetchImplementation = jest.fn((url: string | URL | Request) => {
+      if (String(url).endsWith('/auth/refresh')) {
+        return refreshResponse;
+      }
+
+      const authorization = getAuthorization(
+        fetchImplementation as jest.MockedFunction<typeof fetch>,
+        fetchImplementation.mock.calls.length - 1,
+      );
+
+      return Promise.resolve(
+        authorization === 'Bearer old-access-token'
+          ? createResponse({error: {}}, 401)
+          : createResponse({ok: true}),
+      );
+    }) as jest.MockedFunction<typeof fetch>;
+    const {client} = createClient(fetchImplementation);
+    const controller = new AbortController();
+    const abortError = Object.assign(new Error('Aborted'), {name: 'AbortError'});
+
+    const abortedRequest = client.request('/messages', {signal: controller.signal});
+    const activeRequest = client.request('/conversations');
+    await waitForFetchCalls(fetchImplementation, 3);
+    controller.abort(abortError);
+
+    await expect(abortedRequest).rejects.toBe(abortError);
+    resolveRefresh(createResponse(rotatedTokens));
+    await expect(activeRequest).resolves.toEqual({ok: true});
+    expect(
+      fetchImplementation.mock.calls.filter(([url]) => String(url).endsWith('/auth/refresh')),
+    ).toHaveLength(1);
+  });
+
   it('does not restore logged-out session when refresh succeeds later', async () => {
     let resolveRefresh!: (response: Response) => void;
     const refreshResponse = new Promise<Response>(resolve => {

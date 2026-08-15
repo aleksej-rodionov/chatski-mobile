@@ -61,7 +61,7 @@ export class AuthenticatedRestClient {
       const refreshedSession =
         currentSession.accessToken !== session.accessToken
           ? currentSession
-          : await this.refresh(sessionSnapshot);
+          : await this.waitForRefresh(this.refresh(sessionSnapshot), options.signal);
 
       return this.requestWithAccessToken(path, options, refreshedSession.accessToken);
     }
@@ -121,6 +121,41 @@ export class AuthenticatedRestClient {
       message: 'The session changed while the request was in flight',
       status: null,
     });
+  }
+
+  private waitForRefresh(
+    refreshPromise: Promise<SessionTokens>,
+    signal: AbortSignal | null | undefined,
+  ): Promise<SessionTokens> {
+    if (signal === null || signal === undefined) {
+      return refreshPromise;
+    }
+
+    if (signal.aborted) {
+      return Promise.reject(this.abortReason(signal));
+    }
+
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        reject(this.abortReason(signal));
+      };
+
+      signal.addEventListener('abort', onAbort, {once: true});
+      void refreshPromise.then(
+        tokens => {
+          signal.removeEventListener('abort', onAbort);
+          resolve(tokens);
+        },
+        error => {
+          signal.removeEventListener('abort', onAbort);
+          reject(error);
+        },
+      );
+    });
+  }
+
+  private abortReason(signal: AbortSignal): unknown {
+    return signal.reason ?? Object.assign(new Error('Aborted'), {name: 'AbortError'});
   }
 
   private requestWithAccessToken(
