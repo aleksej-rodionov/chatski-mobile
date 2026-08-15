@@ -1,4 +1,4 @@
-import type {SessionTokens} from '@/auth';
+import type {SessionSnapshot, SessionTokens} from '@/auth';
 
 import {createApiErrorFixture} from '../../test/fixtures/api';
 import {AuthenticatedRestClient} from './authenticated-rest-client';
@@ -24,6 +24,7 @@ function createResponse(body: unknown, status = 200) {
 
 function createStorage(tokens: SessionTokens | null = initialTokens) {
   let storedTokens = tokens;
+  let revision = 0;
 
   const matches = (expected: SessionTokens) =>
     storedTokens?.accessToken === expected.accessToken &&
@@ -32,26 +33,30 @@ function createStorage(tokens: SessionTokens | null = initialTokens) {
   return {
     clear: jest.fn(async () => {
       storedTokens = null;
+      revision += 1;
     }),
     restore: jest.fn(async () => storedTokens),
-    replace: jest.fn(async (expected: SessionTokens, nextTokens: SessionTokens) => {
-      if (!matches(expected)) {
+    snapshot: jest.fn(async () => ({revision, tokens: storedTokens})),
+    replace: jest.fn(async (expected: SessionSnapshot, nextTokens: SessionTokens) => {
+      if (revision !== expected.revision || expected.tokens === null || !matches(expected.tokens)) {
         return false;
       }
 
       storedTokens = nextTokens;
       return true;
     }),
-    clearIfMatches: jest.fn(async (expected: SessionTokens) => {
-      if (!matches(expected)) {
+    clearIfMatches: jest.fn(async (expected: SessionSnapshot) => {
+      if (revision !== expected.revision || expected.tokens === null || !matches(expected.tokens)) {
         return false;
       }
 
       storedTokens = null;
+      revision += 1;
       return true;
     }),
     save: jest.fn(async (nextTokens: SessionTokens) => {
       storedTokens = nextTokens;
+      revision += 1;
     }),
   };
 }
@@ -127,7 +132,10 @@ describe('AuthenticatedRestClient', () => {
     );
     expect(getAuthorization(fetchImplementation, 0)).toBe('Bearer old-access-token');
     expect(getAuthorization(fetchImplementation, 2)).toBe('Bearer new-access-token');
-    expect(storage.replace).toHaveBeenCalledWith(initialTokens, rotatedTokens);
+    expect(storage.replace).toHaveBeenCalledWith(
+      {revision: 0, tokens: initialTokens},
+      rotatedTokens,
+    );
   });
 
   it('shares one refresh across concurrent 401 responses', async () => {
@@ -230,7 +238,7 @@ describe('AuthenticatedRestClient', () => {
     const fetchImplementation = jest
       .fn()
       .mockImplementationOnce(async () => {
-        await storage.save(rotatedTokens);
+        await storage.replace(await storage.snapshot(), rotatedTokens);
         return createResponse({error: {}}, 401);
       })
       .mockResolvedValueOnce(createResponse({ok: true}));
@@ -240,6 +248,25 @@ describe('AuthenticatedRestClient', () => {
 
     expect(fetchImplementation).toHaveBeenCalledTimes(2);
     expect(getAuthorization(fetchImplementation, 1)).toBe('Bearer new-access-token');
+  });
+
+  it('does not retry an in-flight request after a new login', async () => {
+    const storage = createStorage();
+    const newLoginTokens = {
+      accessToken: 'other-access-token',
+      refreshToken: 'other-refresh-token',
+    };
+    const fetchImplementation = jest.fn().mockImplementationOnce(async () => {
+      await storage.save(newLoginTokens);
+      return createResponse({error: {}}, 401);
+    });
+    const {client} = createClient(fetchImplementation, storage);
+
+    await expect(client.request('/messages', {method: 'POST'})).rejects.toMatchObject({
+      code: 'SESSION_CHANGED',
+    });
+    expect(fetchImplementation).toHaveBeenCalledTimes(1);
+    await expect(storage.restore()).resolves.toEqual(newLoginTokens);
   });
 
   it('does not restore a session cleared while a request was in flight', async () => {
@@ -274,7 +301,7 @@ describe('AuthenticatedRestClient', () => {
       requestId: 'request-refresh',
       status: 401,
     });
-    expect(storage.clearIfMatches).toHaveBeenCalledWith(initialTokens);
+    expect(storage.clearIfMatches).toHaveBeenCalledWith({revision: 0, tokens: initialTokens});
     expect(storage.replace).not.toHaveBeenCalled();
   });
 

@@ -1,4 +1,4 @@
-import type {SessionTokens} from '@/auth';
+import type {SessionSnapshot, SessionTokens} from '@/auth';
 import {sessionStorage} from '@/auth';
 import {z} from 'zod';
 
@@ -10,9 +10,9 @@ const refreshResponseSchema = z.object({
 });
 
 type SessionStorage = {
-  clearIfMatches(expected: SessionTokens): Promise<boolean>;
-  replace(expected: SessionTokens, tokens: SessionTokens): Promise<boolean>;
-  restore(): Promise<SessionTokens | null>;
+  clearIfMatches(expected: SessionSnapshot): Promise<boolean>;
+  replace(expected: SessionSnapshot, tokens: SessionTokens): Promise<boolean>;
+  snapshot(): Promise<SessionSnapshot>;
 };
 
 type AuthenticatedRestClientOptions = {
@@ -37,7 +37,8 @@ export class AuthenticatedRestClient {
   ): Promise<T>;
   async request(path: string, options?: RestRequestOptions): Promise<unknown>;
   async request(path: string, options: RestRequestOptions = {}): Promise<unknown> {
-    const session = await this.storage.restore();
+    const sessionSnapshot = await this.storage.snapshot();
+    const session = sessionSnapshot.tokens;
 
     try {
       return await this.requestWithAccessToken(path, options, session?.accessToken);
@@ -46,29 +47,40 @@ export class AuthenticatedRestClient {
         throw error;
       }
 
-      const currentSession = await this.storage.restore();
+      const currentSnapshot = await this.storage.snapshot();
+      const currentSession = currentSnapshot.tokens;
 
       if (currentSession === null) {
         throw error;
       }
 
+      if (currentSnapshot.revision !== sessionSnapshot.revision) {
+        throw this.sessionChangedError();
+      }
+
       const refreshedSession =
         currentSession.accessToken !== session.accessToken
           ? currentSession
-          : await this.refresh(session);
+          : await this.refresh(sessionSnapshot);
 
       return this.requestWithAccessToken(path, options, refreshedSession.accessToken);
     }
   }
 
-  private refresh(session: SessionTokens): Promise<SessionTokens> {
+  private refresh(sessionSnapshot: SessionSnapshot): Promise<SessionTokens> {
+    const session = sessionSnapshot.tokens;
+
+    if (session === null) {
+      return Promise.reject(this.sessionChangedError());
+    }
+
     const existingPromise = this.refreshPromises.get(session.refreshToken);
 
     if (existingPromise !== undefined) {
       return existingPromise;
     }
 
-    const promise = this.rotateTokens(session).finally(() => {
+    const promise = this.rotateTokens(sessionSnapshot).finally(() => {
       this.refreshPromises.delete(session.refreshToken);
     });
     this.refreshPromises.set(session.refreshToken, promise);
@@ -76,7 +88,13 @@ export class AuthenticatedRestClient {
     return promise;
   }
 
-  private async rotateTokens(session: SessionTokens): Promise<SessionTokens> {
+  private async rotateTokens(sessionSnapshot: SessionSnapshot): Promise<SessionTokens> {
+    const session = sessionSnapshot.tokens;
+
+    if (session === null) {
+      throw this.sessionChangedError();
+    }
+
     try {
       const tokens = await this.restClient.request('/auth/refresh', {
         json: {refreshToken: session.refreshToken},
@@ -84,21 +102,25 @@ export class AuthenticatedRestClient {
         responseSchema: refreshResponseSchema,
       });
 
-      const replaced = await this.storage.replace(session, tokens);
+      const replaced = await this.storage.replace(sessionSnapshot, tokens);
 
       if (!replaced) {
-        throw new RestClientError({
-          code: 'SESSION_CHANGED',
-          message: 'The session changed while the access token was refreshing',
-          status: null,
-        });
+        throw this.sessionChangedError();
       }
 
       return tokens;
     } catch (error) {
-      await this.storage.clearIfMatches(session);
+      await this.storage.clearIfMatches(sessionSnapshot);
       throw error;
     }
+  }
+
+  private sessionChangedError(): RestClientError {
+    return new RestClientError({
+      code: 'SESSION_CHANGED',
+      message: 'The session changed while the request was in flight',
+      status: null,
+    });
   }
 
   private requestWithAccessToken(

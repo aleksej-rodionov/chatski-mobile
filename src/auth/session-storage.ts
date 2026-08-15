@@ -10,6 +10,11 @@ const sessionTokensSchema = z.object({
 
 export type SessionTokens = z.infer<typeof sessionTokensSchema>;
 
+export type SessionSnapshot = {
+  revision: number;
+  tokens: SessionTokens | null;
+};
+
 type SecureKeyValueStore = Pick<
   typeof SecureStore,
   'deleteItemAsync' | 'getItemAsync' | 'setItemAsync'
@@ -17,29 +22,38 @@ type SecureKeyValueStore = Pick<
 
 export class SecureSessionStorage {
   private operationQueue: Promise<unknown> = Promise.resolve();
+  private revision = 0;
 
   constructor(private readonly store: SecureKeyValueStore = SecureStore) {}
 
   async save(tokens: SessionTokens): Promise<void> {
     const validatedTokens = sessionTokensSchema.parse(tokens);
 
-    await this.runExclusive(() =>
-      this.store.setItemAsync(SESSION_STORAGE_KEY, JSON.stringify(validatedTokens)),
-    );
+    await this.runExclusive(async () => {
+      await this.store.setItemAsync(SESSION_STORAGE_KEY, JSON.stringify(validatedTokens));
+      this.revision += 1;
+    });
   }
 
   async restore(): Promise<SessionTokens | null> {
     return this.runExclusive(() => this.read());
   }
 
-  async replace(expected: SessionTokens, tokens: SessionTokens): Promise<boolean> {
-    const validatedExpected = sessionTokensSchema.parse(expected);
+  async snapshot(): Promise<SessionSnapshot> {
+    return this.runExclusive(async () => {
+      const tokens = await this.read();
+
+      return {revision: this.revision, tokens};
+    });
+  }
+
+  async replace(expected: SessionSnapshot, tokens: SessionTokens): Promise<boolean> {
     const validatedTokens = sessionTokensSchema.parse(tokens);
 
     return this.runExclusive(async () => {
       const current = await this.read();
 
-      if (!this.matches(current, validatedExpected)) {
+      if (this.revision !== expected.revision || !this.matches(current, expected.tokens)) {
         return false;
       }
 
@@ -48,23 +62,25 @@ export class SecureSessionStorage {
     });
   }
 
-  async clearIfMatches(expected: SessionTokens): Promise<boolean> {
-    const validatedExpected = sessionTokensSchema.parse(expected);
-
+  async clearIfMatches(expected: SessionSnapshot): Promise<boolean> {
     return this.runExclusive(async () => {
       const current = await this.read();
 
-      if (!this.matches(current, validatedExpected)) {
+      if (this.revision !== expected.revision || !this.matches(current, expected.tokens)) {
         return false;
       }
 
       await this.store.deleteItemAsync(SESSION_STORAGE_KEY);
+      this.revision += 1;
       return true;
     });
   }
 
   async clear(): Promise<void> {
-    await this.runExclusive(() => this.store.deleteItemAsync(SESSION_STORAGE_KEY));
+    await this.runExclusive(async () => {
+      await this.store.deleteItemAsync(SESSION_STORAGE_KEY);
+      this.revision += 1;
+    });
   }
 
   private async read(): Promise<SessionTokens | null> {
@@ -78,16 +94,17 @@ export class SecureSessionStorage {
       return sessionTokensSchema.parse(JSON.parse(storedValue));
     } catch {
       await this.store.deleteItemAsync(SESSION_STORAGE_KEY);
+      this.revision += 1;
       return null;
     }
   }
 
-  private matches(left: SessionTokens | null, right: SessionTokens): boolean {
-    return (
-      left !== null &&
-      left.accessToken === right.accessToken &&
-      left.refreshToken === right.refreshToken
-    );
+  private matches(left: SessionTokens | null, right: SessionTokens | null): boolean {
+    if (left === null || right === null) {
+      return left === right;
+    }
+
+    return left.accessToken === right.accessToken && left.refreshToken === right.refreshToken;
   }
 
   private runExclusive<T>(operation: () => Promise<T>): Promise<T> {

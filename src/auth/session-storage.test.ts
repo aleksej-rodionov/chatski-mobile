@@ -81,8 +81,9 @@ describe('SecureSessionStorage', () => {
     secureStore.getItemAsync.mockResolvedValue(JSON.stringify(tokens));
     secureStore.setItemAsync.mockResolvedValue();
     const storage = new SecureSessionStorage(secureStore);
+    const snapshot = await storage.snapshot();
 
-    await expect(storage.replace(tokens, rotatedTokens)).resolves.toBe(true);
+    await expect(storage.replace(snapshot, rotatedTokens)).resolves.toBe(true);
     expect(secureStore.setItemAsync).toHaveBeenCalledWith(
       'chatski.session.v1',
       JSON.stringify(rotatedTokens),
@@ -90,7 +91,7 @@ describe('SecureSessionStorage', () => {
 
     secureStore.setItemAsync.mockClear();
     await expect(
-      storage.replace({...tokens, refreshToken: 'different'}, rotatedTokens),
+      storage.replace({...snapshot, tokens: {...tokens, refreshToken: 'different'}}, rotatedTokens),
     ).resolves.toBe(false);
     expect(secureStore.setItemAsync).not.toHaveBeenCalled();
   });
@@ -100,14 +101,15 @@ describe('SecureSessionStorage', () => {
     secureStore.getItemAsync.mockResolvedValue(JSON.stringify(tokens));
     secureStore.deleteItemAsync.mockResolvedValue();
     const storage = new SecureSessionStorage(secureStore);
+    const snapshot = await storage.snapshot();
 
-    await expect(storage.clearIfMatches(tokens)).resolves.toBe(true);
+    await expect(storage.clearIfMatches(snapshot)).resolves.toBe(true);
     expect(secureStore.deleteItemAsync).toHaveBeenCalledWith('chatski.session.v1');
 
     secureStore.deleteItemAsync.mockClear();
-    await expect(storage.clearIfMatches({...tokens, accessToken: 'different'})).resolves.toBe(
-      false,
-    );
+    await expect(
+      storage.clearIfMatches({...snapshot, tokens: {...tokens, accessToken: 'different'}}),
+    ).resolves.toBe(false);
     expect(secureStore.deleteItemAsync).not.toHaveBeenCalled();
   });
 });
