@@ -81,6 +81,8 @@ describe('SecureSessionStorage', () => {
     secureStore.getItemAsync.mockResolvedValue(JSON.stringify(tokens));
     secureStore.setItemAsync.mockResolvedValue();
     const storage = new SecureSessionStorage(secureStore);
+    const listener = jest.fn();
+    storage.subscribe(listener);
     const snapshot = await storage.snapshot();
 
     await expect(storage.replace(snapshot, rotatedTokens)).resolves.toBe(true);
@@ -88,6 +90,7 @@ describe('SecureSessionStorage', () => {
       'chatski.session.v1',
       JSON.stringify(rotatedTokens),
     );
+    expect(listener).toHaveBeenCalledWith(rotatedTokens);
 
     secureStore.setItemAsync.mockClear();
     await expect(
@@ -101,15 +104,37 @@ describe('SecureSessionStorage', () => {
     secureStore.getItemAsync.mockResolvedValue(JSON.stringify(tokens));
     secureStore.deleteItemAsync.mockResolvedValue();
     const storage = new SecureSessionStorage(secureStore);
+    const listener = jest.fn();
+    storage.subscribe(listener);
     const snapshot = await storage.snapshot();
 
     await expect(storage.clearIfMatches(snapshot)).resolves.toBe(true);
     expect(secureStore.deleteItemAsync).toHaveBeenCalledWith('chatski.session.v1');
+    expect(listener).toHaveBeenCalledWith(null);
 
     secureStore.deleteItemAsync.mockClear();
     await expect(
       storage.clearIfMatches({...snapshot, tokens: {...tokens, accessToken: 'different'}}),
     ).resolves.toBe(false);
     expect(secureStore.deleteItemAsync).not.toHaveBeenCalled();
+  });
+
+  it('publishes successful session changes to subscribers', async () => {
+    const secureStore = createSecureStore();
+    secureStore.setItemAsync.mockResolvedValue();
+    secureStore.deleteItemAsync.mockResolvedValue();
+    const storage = new SecureSessionStorage(secureStore);
+    const listener = jest.fn();
+    const unsubscribe = storage.subscribe(listener);
+
+    await storage.save(tokens);
+    await storage.clear();
+
+    expect(listener).toHaveBeenNthCalledWith(1, tokens);
+    expect(listener).toHaveBeenNthCalledWith(2, null);
+
+    unsubscribe();
+    await storage.save(tokens);
+    expect(listener).toHaveBeenCalledTimes(2);
   });
 });
