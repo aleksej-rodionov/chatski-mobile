@@ -13,7 +13,7 @@ Status values: `todo`, `in progress`, `done`, `blocked`.
 | 7   | done   | Secure session storage with Expo SecureStore                                         |
 | 8   | done   | Single-flight refresh-token rotation and authenticated request retry                 |
 | 9   | done   | Auth navigation shell with bootstrap and protected routes                            |
-| 10  | todo   | Registration, resend verification and verify-email deep link                         |
+| 10  | done   | Registration, resend verification and verify-email deep link                         |
 | 11  | todo   | Login, logout, forgot password and reset-password deep link                          |
 | 12  | todo   | Current profile, username update and user search                                     |
 | 13  | todo   | Direct conversation creation and conversation list                                   |
