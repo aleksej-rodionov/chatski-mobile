@@ -1,5 +1,5 @@
 import {Link, router} from 'expo-router';
-import {useState} from 'react';
+import {useRef, useState} from 'react';
 import {ActivityIndicator, Pressable, StyleSheet, Text, View} from 'react-native';
 
 import {RestClientError} from '@/api';
@@ -14,8 +14,13 @@ export default function SignUp() {
   const [errors, setErrors] = useState<ReturnType<typeof validateRegistration>>({});
   const [submitError, setSubmitError] = useState<string>();
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submitInFlight = useRef(false);
 
   async function submit() {
+    if (submitInFlight.current) {
+      return;
+    }
+
     const input = normalizeRegistrationInput({email, password, username});
     const nextErrors = validateRegistration(input);
     setErrors(nextErrors);
@@ -25,6 +30,7 @@ export default function SignUp() {
       return;
     }
 
+    submitInFlight.current = true;
     setIsSubmitting(true);
     try {
       await authApi.register(input);
@@ -34,6 +40,7 @@ export default function SignUp() {
         error instanceof RestClientError ? error.message : 'Registration failed. Try again.',
       );
     } finally {
+      submitInFlight.current = false;
       setIsSubmitting(false);
     }
   }
