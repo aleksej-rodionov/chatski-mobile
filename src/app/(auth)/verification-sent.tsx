@@ -1,5 +1,5 @@
 import {Link, useLocalSearchParams} from 'expo-router';
-import {useState} from 'react';
+import {useRef, useState} from 'react';
 import {ActivityIndicator, Pressable, StyleSheet, Text, View} from 'react-native';
 
 import {RestClientError} from '@/api';
@@ -15,14 +15,20 @@ export default function VerificationSent() {
   const [isSending, setIsSending] = useState(false);
   const [message, setMessage] = useState<string>();
   const [error, setError] = useState<string>();
+  const resendInFlight = useRef(false);
 
   async function resend() {
+    if (resendInFlight.current) {
+      return;
+    }
+
     const normalizedEmail = emailAddress.trim().toLowerCase();
     if (!normalizedEmail || !normalizedEmail.includes('@')) {
       setEmailError('Enter a valid email address.');
       return;
     }
 
+    resendInFlight.current = true;
     setIsSending(true);
     setEmailAddress(normalizedEmail);
     setEmailError(undefined);
@@ -38,6 +44,7 @@ export default function VerificationSent() {
           : 'Could not resend the email. Try again.',
       );
     } finally {
+      resendInFlight.current = false;
       setIsSending(false);
     }
   }
