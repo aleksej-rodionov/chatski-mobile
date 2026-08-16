@@ -26,6 +26,12 @@ describe('<VerificationSent />', () => {
     expect(
       screen.getByText('If the address is awaiting verification, a new link has been sent.'),
     ).toBeOnTheScreen();
+
+    await fireEvent.changeText(screen.getByLabelText('Email'), 'other@example.com');
+
+    expect(
+      screen.queryByText('If the address is awaiting verification, a new link has been sent.'),
+    ).not.toBeOnTheScreen();
   });
 
   it('requires a valid email before resending', async () => {
@@ -37,5 +43,16 @@ describe('<VerificationSent />', () => {
 
     expect(screen.getByText('Enter a valid email address.')).toBeOnTheScreen();
     expect(resendVerification).not.toHaveBeenCalled();
+  });
+
+  it('prevents changing the email while resend is pending', async () => {
+    jest.mocked(useLocalSearchParams).mockReturnValue({});
+    jest.spyOn(authApi, 'resendVerification').mockReturnValue(new Promise(() => undefined));
+    await render(<VerificationSent />);
+
+    await fireEvent.changeText(screen.getByLabelText('Email'), 'user@example.com');
+    await fireEvent.press(screen.getByRole('button', {name: 'Resend email'}));
+
+    expect(screen.getByLabelText('Email')).toHaveProp('editable', false);
   });
 });

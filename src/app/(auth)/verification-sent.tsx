@@ -17,6 +17,13 @@ export default function VerificationSent() {
   const [error, setError] = useState<string>();
   const resendInFlight = useRef(false);
 
+  function changeEmail(value: string) {
+    setEmailAddress(value);
+    setEmailError(undefined);
+    setError(undefined);
+    setMessage(undefined);
+  }
+
   async function resend() {
     if (resendInFlight.current) {
       return;
@@ -63,10 +70,11 @@ export default function VerificationSent() {
           <FormField
             autoCapitalize="none"
             autoComplete="email"
+            editable={!isSending}
             error={emailError}
             keyboardType="email-address"
             label="Email"
-            onChangeText={setEmailAddress}
+            onChangeText={changeEmail}
             onSubmitEditing={() => void resend()}
             returnKeyType="send"
             value={emailAddress}

@@ -1,5 +1,5 @@
 import {Link, router} from 'expo-router';
-import {useRef, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {ActivityIndicator, Pressable, StyleSheet, Text, View} from 'react-native';
 
 import {RestClientError} from '@/api';
@@ -14,7 +14,15 @@ export default function SignUp() {
   const [errors, setErrors] = useState<ReturnType<typeof validateRegistration>>({});
   const [submitError, setSubmitError] = useState<string>();
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const isMounted = useRef(true);
   const submitInFlight = useRef(false);
+
+  useEffect(() => {
+    isMounted.current = true;
+    return () => {
+      isMounted.current = false;
+    };
+  }, []);
 
   async function submit() {
     if (submitInFlight.current) {
@@ -34,14 +42,20 @@ export default function SignUp() {
     setIsSubmitting(true);
     try {
       await authApi.register(input);
-      router.replace({pathname: './verification-sent', params: {email: input.email}});
+      if (isMounted.current) {
+        router.replace({pathname: './verification-sent', params: {email: input.email}});
+      }
     } catch (error) {
-      setSubmitError(
-        error instanceof RestClientError ? error.message : 'Registration failed. Try again.',
-      );
+      if (isMounted.current) {
+        setSubmitError(
+          error instanceof RestClientError ? error.message : 'Registration failed. Try again.',
+        );
+      }
     } finally {
       submitInFlight.current = false;
-      setIsSubmitting(false);
+      if (isMounted.current) {
+        setIsSubmitting(false);
+      }
     }
   }
 
