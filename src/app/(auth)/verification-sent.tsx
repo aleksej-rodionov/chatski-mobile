@@ -3,7 +3,7 @@ import {useRef, useState} from 'react';
 import {ActivityIndicator, Pressable, StyleSheet, Text, View} from 'react-native';
 
 import {RestClientError} from '@/api';
-import {authApi} from '@/auth';
+import {authApi, validateEmail} from '@/auth';
 import {AuthScreen} from '@/auth/components/auth-screen';
 import {FormField} from '@/auth/components/form-field';
 
@@ -30,8 +30,9 @@ export default function VerificationSent() {
     }
 
     const normalizedEmail = emailAddress.trim().toLowerCase();
-    if (!normalizedEmail || !normalizedEmail.includes('@')) {
-      setEmailError('Enter a valid email address.');
+    const validationError = validateEmail(normalizedEmail);
+    if (validationError) {
+      setEmailError(validationError);
       return;
     }
 

@@ -5,6 +5,12 @@ export type RegistrationErrors = Partial<Record<keyof RegistrationInput, string>
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const USERNAME_PATTERN = /^[a-z0-9_]+$/;
 
+export function validateEmail(email: string): string | undefined {
+  return EMAIL_PATTERN.test(email) && email.length <= 320
+    ? undefined
+    : 'Enter a valid email address.';
+}
+
 export function normalizeRegistrationInput(input: RegistrationInput): RegistrationInput {
   return {
     email: input.email.trim().toLowerCase(),
@@ -16,8 +22,9 @@ export function normalizeRegistrationInput(input: RegistrationInput): Registrati
 export function validateRegistration(input: RegistrationInput): RegistrationErrors {
   const errors: RegistrationErrors = {};
 
-  if (!EMAIL_PATTERN.test(input.email) || input.email.length > 320) {
-    errors.email = 'Enter a valid email address.';
+  const emailError = validateEmail(input.email);
+  if (emailError) {
+    errors.email = emailError;
   }
   if (input.username.length < 3 || input.username.length > 32) {
     errors.username = 'Username must be 3–32 characters.';

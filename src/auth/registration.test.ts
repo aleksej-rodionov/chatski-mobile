@@ -1,4 +1,4 @@
-import {normalizeRegistrationInput, validateRegistration} from './registration';
+import {normalizeRegistrationInput, validateEmail, validateRegistration} from './registration';
 
 describe('registration', () => {
   it('normalizes email and username without changing the password', () => {
@@ -32,4 +32,11 @@ describe('registration', () => {
       username: 'Username must be 3–32 characters.',
     });
   });
+
+  it.each(['user@', '@example.com', 'user@example', `${'a'.repeat(309)}@example.com`])(
+    'rejects malformed email %s',
+    email => {
+      expect(validateEmail(email)).toBe('Enter a valid email address.');
+    },
+  );
 });

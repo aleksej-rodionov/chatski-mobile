@@ -34,11 +34,12 @@ describe('<VerificationSent />', () => {
     ).not.toBeOnTheScreen();
   });
 
-  it('requires a valid email before resending', async () => {
+  it('rejects a malformed email before resending', async () => {
     jest.mocked(useLocalSearchParams).mockReturnValue({});
     const resendVerification = jest.spyOn(authApi, 'resendVerification');
     await render(<VerificationSent />);
 
+    await fireEvent.changeText(screen.getByLabelText('Email'), 'user@');
     await fireEvent.press(screen.getByRole('button', {name: 'Resend email'}));
 
     expect(screen.getByText('Enter a valid email address.')).toBeOnTheScreen();
