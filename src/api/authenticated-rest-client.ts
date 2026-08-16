@@ -1,5 +1,4 @@
-import type {SessionSnapshot, SessionTokens} from '@/auth';
-import {sessionStorage} from '@/auth';
+import {sessionStorage, type SessionSnapshot, type SessionTokens} from '@/auth/session-storage';
 import {z} from 'zod';
 
 import {RestClient, RestClientError, type RestRequestOptions} from './rest-client';
