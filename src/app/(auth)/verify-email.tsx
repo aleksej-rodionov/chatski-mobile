@@ -11,19 +11,22 @@ type VerificationState = 'error' | 'loading' | 'success';
 export default function VerifyEmail() {
   const {token} = useLocalSearchParams<{token?: string}>();
   const verificationToken = typeof token === 'string' ? token : '';
-  const [state, setState] = useState<VerificationState>(verificationToken ? 'loading' : 'error');
-  const [error, setError] = useState<string | undefined>(
-    verificationToken ? undefined : 'This verification link is incomplete.',
-  );
+
+  if (!verificationToken) {
+    return <VerificationResult state="error" error="This verification link is incomplete." />;
+  }
+
+  return <VerificationAttempt key={verificationToken} token={verificationToken} />;
+}
+
+function VerificationAttempt({token}: {token: string}) {
+  const [state, setState] = useState<VerificationState>('loading');
+  const [error, setError] = useState<string>();
 
   useEffect(() => {
-    if (!verificationToken) {
-      return;
-    }
-
     let isActive = true;
     void authApi
-      .verifyEmail(verificationToken)
+      .verifyEmail(token)
       .then(() => {
         if (isActive) setState('success');
       })
@@ -40,7 +43,7 @@ export default function VerifyEmail() {
     return () => {
       isActive = false;
     };
-  }, [verificationToken]);
+  }, [token]);
 
   if (state === 'loading') {
     return (
@@ -50,6 +53,16 @@ export default function VerifyEmail() {
     );
   }
 
+  return <VerificationResult state={state} error={error} />;
+}
+
+function VerificationResult({
+  error,
+  state,
+}: {
+  error?: string;
+  state: Exclude<VerificationState, 'loading'>;
+}) {
   return (
     <AuthScreen
       title={state === 'success' ? 'Email verified' : 'Verification failed'}
@@ -60,8 +73,8 @@ export default function VerifyEmail() {
           Go to sign in
         </Link>
         {state === 'error' ? (
-          <Link href="./sign-up" style={styles.secondaryLink}>
-            Register again
+          <Link href="./verification-sent" style={styles.secondaryLink}>
+            Request a new verification link
           </Link>
         ) : null}
       </View>

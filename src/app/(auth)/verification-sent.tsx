@@ -5,21 +5,27 @@ import {ActivityIndicator, Pressable, StyleSheet, Text, View} from 'react-native
 import {RestClientError} from '@/api';
 import {authApi} from '@/auth';
 import {AuthScreen} from '@/auth/components/auth-screen';
+import {FormField} from '@/auth/components/form-field';
 
 export default function VerificationSent() {
   const {email} = useLocalSearchParams<{email?: string}>();
-  const normalizedEmail = typeof email === 'string' ? email : '';
+  const initialEmail = typeof email === 'string' ? email : '';
+  const [emailAddress, setEmailAddress] = useState(initialEmail);
+  const [emailError, setEmailError] = useState<string>();
   const [isSending, setIsSending] = useState(false);
   const [message, setMessage] = useState<string>();
   const [error, setError] = useState<string>();
 
   async function resend() {
-    if (!normalizedEmail) {
-      setError('Return to registration and enter your email address.');
+    const normalizedEmail = emailAddress.trim().toLowerCase();
+    if (!normalizedEmail || !normalizedEmail.includes('@')) {
+      setEmailError('Enter a valid email address.');
       return;
     }
 
     setIsSending(true);
+    setEmailAddress(normalizedEmail);
+    setEmailError(undefined);
     setError(undefined);
     setMessage(undefined);
     try {
@@ -40,12 +46,25 @@ export default function VerificationSent() {
     <AuthScreen
       title="Check your email"
       description={
-        normalizedEmail
-          ? `We sent a verification link to ${normalizedEmail}.`
-          : 'Open the verification link sent to your email address.'
+        initialEmail
+          ? `We sent a verification link to ${initialEmail}.`
+          : 'Enter your email address to request a new verification link.'
       }
     >
       <View style={styles.actions}>
+        {!initialEmail ? (
+          <FormField
+            autoCapitalize="none"
+            autoComplete="email"
+            error={emailError}
+            keyboardType="email-address"
+            label="Email"
+            onChangeText={setEmailAddress}
+            onSubmitEditing={() => void resend()}
+            returnKeyType="send"
+            value={emailAddress}
+          />
+        ) : null}
         {message ? (
           <Text selectable style={styles.success}>
             {message}

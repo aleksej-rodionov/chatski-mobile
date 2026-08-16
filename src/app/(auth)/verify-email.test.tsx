@@ -32,4 +32,20 @@ describe('<VerifyEmail />', () => {
     expect(screen.getByText('This verification link is incomplete.')).toBeOnTheScreen();
     expect(verifyEmail).not.toHaveBeenCalled();
   });
+
+  it('returns to loading when the route receives a new token', async () => {
+    jest.mocked(useLocalSearchParams).mockReturnValue({token: 'first-token'});
+    const verifyEmail = jest
+      .spyOn(authApi, 'verifyEmail')
+      .mockResolvedValueOnce(undefined)
+      .mockReturnValueOnce(new Promise(() => undefined));
+    const view = await render(<VerifyEmail />);
+
+    await waitFor(() => expect(screen.getByText('Email verified')).toBeOnTheScreen());
+    jest.mocked(useLocalSearchParams).mockReturnValue({token: 'second-token'});
+    await view.rerender(<VerifyEmail />);
+
+    expect(screen.getByText('Verifying email')).toBeOnTheScreen();
+    expect(verifyEmail).toHaveBeenLastCalledWith('second-token');
+  });
 });
