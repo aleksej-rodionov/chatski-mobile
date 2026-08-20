@@ -3,7 +3,7 @@ import {useRef, useState} from 'react';
 import {ActivityIndicator, Pressable, StyleSheet, Text, View} from 'react-native';
 
 import {RestClientError} from '@/api';
-import {authApi, validatePassword} from '@/auth';
+import {authApi, useSession, validatePassword} from '@/auth';
 import {AuthScreen} from '@/auth/components/auth-screen';
 import {FormField} from '@/auth/components/form-field';
 
@@ -25,6 +25,7 @@ export default function ResetPassword() {
 }
 
 function ResetPasswordForm({token}: {token: string}) {
+  const {clearSession} = useSession();
   const [password, setPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
   const [passwordError, setPasswordError] = useState<string>();
@@ -48,6 +49,7 @@ function ResetPasswordForm({token}: {token: string}) {
     setIsSubmitting(true);
     try {
       await authApi.resetPassword(token, password);
+      await clearSession();
       setIsComplete(true);
     } catch (error) {
       setSubmitError(

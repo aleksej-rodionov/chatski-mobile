@@ -2,16 +2,27 @@ import {fireEvent, render, screen, waitFor} from '@testing-library/react-native'
 import {useLocalSearchParams} from 'expo-router';
 import {Text as MockText} from 'react-native';
 
-import {authApi} from '@/auth';
+import {authApi, useSession} from '@/auth';
 
-import ResetPassword from '@/app/(auth)/reset-password';
+import ResetPassword from '@/app/reset-password';
 
 jest.mock('expo-router', () => ({
   Link: ({children}: {children: React.ReactNode}) => <MockText>{children}</MockText>,
   useLocalSearchParams: jest.fn(),
 }));
 
+jest.mock('@/auth/session-provider', () => ({useSession: jest.fn()}));
+
 describe('<ResetPassword />', () => {
+  beforeEach(() => {
+    jest.mocked(useSession).mockReturnValue({
+      clearSession: jest.fn().mockResolvedValue(undefined),
+      isBootstrapping: false,
+      session: null,
+      setSession: jest.fn(),
+    });
+  });
+
   it('resets the password using the deep-link token', async () => {
     jest.mocked(useLocalSearchParams).mockReturnValue({token: 'reset-token'});
     jest.spyOn(authApi, 'resetPassword').mockResolvedValue(undefined);
@@ -26,6 +37,7 @@ describe('<ResetPassword />', () => {
 
     await waitFor(() => expect(screen.getByText('Password updated')).toBeOnTheScreen());
     expect(authApi.resetPassword).toHaveBeenCalledWith('reset-token', 'new-secure-password');
+    expect(useSession().clearSession).toHaveBeenCalled();
   });
 
   it('rejects an incomplete deep link without making a request', async () => {
