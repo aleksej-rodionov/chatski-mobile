@@ -21,7 +21,7 @@ export default function ResetPassword() {
     );
   }
 
-  return <ResetPasswordForm token={resetToken} />;
+  return <ResetPasswordForm key={resetToken} token={resetToken} />;
 }
 
 function ResetPasswordForm({token}: {token: string}) {

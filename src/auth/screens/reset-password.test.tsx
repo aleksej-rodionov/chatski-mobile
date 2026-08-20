@@ -36,4 +36,25 @@ describe('<ResetPassword />', () => {
     expect(screen.getByText('Invalid reset link')).toBeOnTheScreen();
     expect(resetPassword).not.toHaveBeenCalled();
   });
+
+  it('resets form state when the deep-link token changes', async () => {
+    jest.mocked(useLocalSearchParams).mockReturnValue({token: 'first-token'});
+    jest.spyOn(authApi, 'resetPassword').mockResolvedValue(undefined);
+    const view = await render(<ResetPassword />);
+
+    await fireEvent.changeText(screen.getByLabelText('New password'), 'new-secure-password');
+    await fireEvent.changeText(
+      screen.getByLabelText('Confirm new password'),
+      'new-secure-password',
+    );
+    await fireEvent.press(screen.getByRole('button', {name: 'Reset password'}));
+    await waitFor(() => expect(screen.getByText('Password updated')).toBeOnTheScreen());
+
+    jest.mocked(useLocalSearchParams).mockReturnValue({token: 'second-token'});
+    await view.rerender(<ResetPassword />);
+
+    expect(screen.getByLabelText('New password')).toHaveProp('value', '');
+    expect(screen.getByLabelText('Confirm new password')).toHaveProp('value', '');
+    expect(screen.queryByText('Password updated')).not.toBeOnTheScreen();
+  });
 });
