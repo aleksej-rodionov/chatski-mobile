@@ -1,27 +1,126 @@
 import {Link} from 'expo-router';
-import {StyleSheet, Text, View} from 'react-native';
+import {useEffect, useRef, useState} from 'react';
+import {ActivityIndicator, Pressable, StyleSheet, Text, View} from 'react-native';
+
+import {RestClientError} from '@/api';
+import {authApi, normalizeEmail, useSession, validateLogin} from '@/auth';
+import {AuthScreen} from '@/auth/components/auth-screen';
+import {FormField} from '@/auth/components/form-field';
 
 export default function SignIn() {
+  const {setSession} = useSession();
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [errors, setErrors] = useState<ReturnType<typeof validateLogin>>({});
+  const [submitError, setSubmitError] = useState<string>();
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const isMounted = useRef(true);
+  const submitInFlight = useRef(false);
+
+  useEffect(
+    () => () => {
+      isMounted.current = false;
+    },
+    [],
+  );
+
+  async function submit() {
+    if (submitInFlight.current) return;
+
+    const input = {email: normalizeEmail(email), password};
+    const nextErrors = validateLogin(input);
+    setErrors(nextErrors);
+    setSubmitError(undefined);
+
+    if (Object.keys(nextErrors).length > 0) return;
+
+    submitInFlight.current = true;
+    setIsSubmitting(true);
+    try {
+      const {accessToken, refreshToken} = await authApi.login(input);
+      await setSession({accessToken, refreshToken});
+    } catch (error) {
+      if (isMounted.current) {
+        setSubmitError(
+          error instanceof RestClientError ? error.message : 'Sign in failed. Try again.',
+        );
+      }
+    } finally {
+      submitInFlight.current = false;
+      if (isMounted.current) setIsSubmitting(false);
+    }
+  }
+
   return (
-    <View style={styles.container}>
-      <Text style={styles.title}>Sign in</Text>
-      <Link href="./sign-up" style={styles.link}>
-        Create account
-      </Link>
-    </View>
+    <AuthScreen
+      title="Sign in"
+      description="Sign in with your verified email address."
+      footer={
+        <Text style={styles.footer}>
+          New to Chatski? <Link href="./sign-up">Create account</Link>
+        </Text>
+      }
+    >
+      <View style={styles.form}>
+        <FormField
+          autoCapitalize="none"
+          autoComplete="email"
+          error={errors.email}
+          keyboardType="email-address"
+          label="Email"
+          onChangeText={setEmail}
+          returnKeyType="next"
+          value={email}
+        />
+        <FormField
+          autoCapitalize="none"
+          autoComplete="current-password"
+          error={errors.password}
+          label="Password"
+          onChangeText={setPassword}
+          onSubmitEditing={() => void submit()}
+          returnKeyType="done"
+          secureTextEntry
+          value={password}
+        />
+        <Link href="./forgot-password" style={styles.forgotLink}>
+          Forgot password?
+        </Link>
+        {submitError ? (
+          <Text selectable accessibilityLiveRegion="polite" style={styles.error}>
+            {submitError}
+          </Text>
+        ) : null}
+        <Pressable
+          accessibilityRole="button"
+          disabled={isSubmitting}
+          onPress={() => void submit()}
+          style={({pressed}) => [styles.button, pressed && styles.buttonPressed]}
+        >
+          {isSubmitting ? (
+            <ActivityIndicator color="#ffffff" />
+          ) : (
+            <Text style={styles.buttonText}>Sign in</Text>
+          )}
+        </Pressable>
+      </View>
+    </AuthScreen>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
+  button: {
     alignItems: 'center',
+    backgroundColor: '#208aef',
+    borderCurve: 'continuous',
+    borderRadius: 12,
     justifyContent: 'center',
-    gap: 16,
+    minHeight: 50,
   },
-  link: {color: '#0969c3', fontSize: 16},
-  title: {
-    fontSize: 32,
-    fontWeight: '600',
-  },
+  buttonPressed: {opacity: 0.8},
+  buttonText: {color: '#ffffff', fontSize: 16, fontWeight: '700'},
+  error: {color: '#c5221f', fontSize: 14},
+  footer: {color: '#59636e', textAlign: 'center'},
+  forgotLink: {color: '#0969c3', textAlign: 'right'},
+  form: {gap: 16},
 });

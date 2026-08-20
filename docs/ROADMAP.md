@@ -14,7 +14,7 @@ Status values: `todo`, `in progress`, `done`, `blocked`.
 | 8   | done   | Single-flight refresh-token rotation and authenticated request retry                 |
 | 9   | done   | Auth navigation shell with bootstrap and protected routes                            |
 | 10  | done   | Registration, resend verification and verify-email deep link                         |
-| 11  | todo   | Login, logout, forgot password and reset-password deep link                          |
+| 11  | done   | Login, logout, forgot password and reset-password deep link                          |
 | 12  | todo   | Current profile, username update and user search                                     |
 | 13  | todo   | Direct conversation creation and conversation list                                   |
 | 14  | todo   | Message history with cursor pagination and deleted-message rendering                 |
