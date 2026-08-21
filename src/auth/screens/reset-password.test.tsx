@@ -37,7 +37,7 @@ describe('<ResetPassword />', () => {
 
     await waitFor(() => expect(screen.getByText('Password updated')).toBeOnTheScreen());
     expect(authApi.resetPassword).toHaveBeenCalledWith('reset-token', 'new-secure-password');
-    expect(useSession().clearSession).toHaveBeenCalled();
+    expect(useSession().clearSession).not.toHaveBeenCalled();
   });
 
   it('rejects an incomplete deep link without making a request', async () => {
@@ -46,7 +46,22 @@ describe('<ResetPassword />', () => {
     await render(<ResetPassword />);
 
     expect(screen.getByText('Invalid reset link')).toBeOnTheScreen();
+    expect(screen.getByText('Request a new link')).toBeOnTheScreen();
     expect(resetPassword).not.toHaveBeenCalled();
+  });
+
+  it('returns to the app for an incomplete link when a session is active', async () => {
+    jest.mocked(useSession).mockReturnValue({
+      clearSession: jest.fn().mockResolvedValue(undefined),
+      isBootstrapping: false,
+      session: {accessToken: 'access-token', refreshToken: 'refresh-token'},
+      setSession: jest.fn(),
+    });
+    jest.mocked(useLocalSearchParams).mockReturnValue({});
+    await render(<ResetPassword />);
+
+    expect(screen.getByText('Return to Chatski')).toBeOnTheScreen();
+    expect(screen.queryByText('Request a new link')).not.toBeOnTheScreen();
   });
 
   it('resets form state when the deep-link token changes', async () => {
@@ -68,5 +83,51 @@ describe('<ResetPassword />', () => {
     expect(screen.getByLabelText('New password')).toHaveProp('value', '');
     expect(screen.getByLabelText('Confirm new password')).toHaveProp('value', '');
     expect(screen.queryByText('Password updated')).not.toBeOnTheScreen();
+  });
+
+  it('reports success when local session cleanup fails', async () => {
+    jest.mocked(useSession).mockReturnValue({
+      clearSession: jest.fn().mockRejectedValue(new Error('SecureStore unavailable')),
+      isBootstrapping: false,
+      session: {accessToken: 'access-token', refreshToken: 'refresh-token'},
+      setSession: jest.fn(),
+    });
+    jest.mocked(useLocalSearchParams).mockReturnValue({token: 'reset-token'});
+    jest.spyOn(authApi, 'resetPassword').mockResolvedValue(undefined);
+    await render(<ResetPassword />);
+
+    await fireEvent.changeText(screen.getByLabelText('New password'), 'new-secure-password');
+    await fireEvent.changeText(
+      screen.getByLabelText('Confirm new password'),
+      'new-secure-password',
+    );
+    await fireEvent.press(screen.getByRole('button', {name: 'Reset password'}));
+
+    await waitFor(() => expect(screen.getByText('Password updated')).toBeOnTheScreen());
+    await waitFor(() =>
+      expect(screen.getByText(/local session could not be cleared/)).toBeOnTheScreen(),
+    );
+    expect(screen.queryByText('Could not reset password. Try again.')).not.toBeOnTheScreen();
+  });
+
+  it('shows reset success without waiting for local session cleanup', async () => {
+    jest.mocked(useSession).mockReturnValue({
+      clearSession: jest.fn().mockReturnValue(new Promise(() => undefined)),
+      isBootstrapping: false,
+      session: {accessToken: 'access-token', refreshToken: 'refresh-token'},
+      setSession: jest.fn(),
+    });
+    jest.mocked(useLocalSearchParams).mockReturnValue({token: 'reset-token'});
+    jest.spyOn(authApi, 'resetPassword').mockResolvedValue(undefined);
+    await render(<ResetPassword />);
+
+    await fireEvent.changeText(screen.getByLabelText('New password'), 'new-secure-password');
+    await fireEvent.changeText(
+      screen.getByLabelText('Confirm new password'),
+      'new-secure-password',
+    );
+    await fireEvent.press(screen.getByRole('button', {name: 'Reset password'}));
+
+    await waitFor(() => expect(screen.getByText('Password updated')).toBeOnTheScreen());
   });
 });

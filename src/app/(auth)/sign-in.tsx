@@ -17,12 +17,12 @@ export default function SignIn() {
   const isMounted = useRef(true);
   const submitInFlight = useRef(false);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    isMounted.current = true;
+    return () => {
       isMounted.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
 
   async function submit() {
     if (submitInFlight.current) return;

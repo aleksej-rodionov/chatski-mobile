@@ -6,6 +6,7 @@ import {authApi, useSession} from '@/auth';
 export default function Index() {
   const {clearSession, session} = useSession();
   const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const [logoutError, setLogoutError] = useState<string>();
   const logoutInFlight = useRef(false);
 
   async function logout() {
@@ -13,6 +14,7 @@ export default function Index() {
 
     logoutInFlight.current = true;
     setIsLoggingOut(true);
+    setLogoutError(undefined);
     try {
       const refreshToken = session.refreshToken;
       await clearSession();
@@ -20,6 +22,7 @@ export default function Index() {
     } catch {
       logoutInFlight.current = false;
       setIsLoggingOut(false);
+      setLogoutError('Could not clear the local session. Try again.');
     }
   }
 
@@ -29,6 +32,11 @@ export default function Index() {
         <Text selectable style={styles.title}>
           Chatski
         </Text>
+        {logoutError ? (
+          <Text selectable accessibilityLiveRegion="polite" style={styles.error}>
+            {logoutError}
+          </Text>
+        ) : null}
         <Pressable
           accessibilityRole="button"
           disabled={isLoggingOut}
@@ -57,6 +65,7 @@ const styles = StyleSheet.create({
   buttonPressed: {opacity: 0.6},
   buttonText: {color: '#c5221f', fontSize: 16, fontWeight: '600'},
   content: {alignItems: 'center', gap: 24},
+  error: {color: '#c5221f', fontSize: 14},
   title: {
     fontSize: 32,
     fontWeight: '600',

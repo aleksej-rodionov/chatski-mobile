@@ -21,4 +21,14 @@ describe('<ForgotPassword />', () => {
     expect(authApi.forgotPassword).toHaveBeenCalledWith('user@example.com');
     expect(screen.getByText(/If an account exists/)).toBeOnTheScreen();
   });
+
+  it('prevents editing while the request is pending', async () => {
+    jest.spyOn(authApi, 'forgotPassword').mockReturnValue(new Promise(() => undefined));
+    await render(<ForgotPassword />);
+
+    await fireEvent.changeText(screen.getByLabelText('Email'), 'user@example.com');
+    await fireEvent.press(screen.getByRole('button', {name: 'Send reset link'}));
+
+    expect(screen.getByLabelText('Email')).toHaveProp('editable', false);
+  });
 });

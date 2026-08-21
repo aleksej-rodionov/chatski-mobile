@@ -1,5 +1,5 @@
 import {Link, useLocalSearchParams} from 'expo-router';
-import {useRef, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {ActivityIndicator, Pressable, StyleSheet, Text, View} from 'react-native';
 
 import {RestClientError} from '@/api';
@@ -8,32 +8,56 @@ import {AuthScreen} from '@/auth/components/auth-screen';
 import {FormField} from '@/auth/components/form-field';
 
 export default function ResetPassword() {
+  const {clearSession, session} = useSession();
   const {token} = useLocalSearchParams<{token?: string}>();
   const resetToken = typeof token === 'string' ? token : '';
 
   if (!resetToken) {
     return (
       <AuthScreen title="Invalid reset link" description="This password reset link is incomplete.">
-        <Link href="./forgot-password" style={styles.primaryLink}>
-          Request a new link
+        <Link href={session ? '/' : './forgot-password'} style={styles.primaryLink}>
+          {session ? 'Return to Chatski' : 'Request a new link'}
         </Link>
       </AuthScreen>
     );
   }
 
-  return <ResetPasswordForm key={resetToken} token={resetToken} />;
+  return (
+    <ResetPasswordForm
+      clearSession={clearSession}
+      key={resetToken}
+      shouldClearSession={session !== null}
+      token={resetToken}
+    />
+  );
 }
 
-function ResetPasswordForm({token}: {token: string}) {
-  const {clearSession} = useSession();
+function ResetPasswordForm({
+  clearSession,
+  shouldClearSession,
+  token,
+}: {
+  clearSession(): Promise<void>;
+  shouldClearSession: boolean;
+  token: string;
+}) {
   const [password, setPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
   const [passwordError, setPasswordError] = useState<string>();
   const [confirmationError, setConfirmationError] = useState<string>();
   const [submitError, setSubmitError] = useState<string>();
+  const [sessionCleanupError, setSessionCleanupError] = useState<string>();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isComplete, setIsComplete] = useState(false);
+  const isMounted = useRef(true);
   const submitInFlight = useRef(false);
+
+  useEffect(() => {
+    isMounted.current = true;
+    return () => {
+      isMounted.current = false;
+    };
+  }, []);
 
   async function submit() {
     if (submitInFlight.current) return;
@@ -43,21 +67,32 @@ function ResetPasswordForm({token}: {token: string}) {
     setPasswordError(nextPasswordError);
     setConfirmationError(nextConfirmationError);
     setSubmitError(undefined);
+    setSessionCleanupError(undefined);
     if (nextPasswordError || nextConfirmationError) return;
 
     submitInFlight.current = true;
     setIsSubmitting(true);
     try {
       await authApi.resetPassword(token, password);
-      await clearSession();
-      setIsComplete(true);
+      if (isMounted.current) setIsComplete(true);
+      if (shouldClearSession) {
+        void clearSession().catch(() => {
+          if (isMounted.current) {
+            setSessionCleanupError(
+              'Password updated, but the local session could not be cleared. Log out before continuing.',
+            );
+          }
+        });
+      }
     } catch (error) {
-      setSubmitError(
-        error instanceof RestClientError ? error.message : 'Could not reset password. Try again.',
-      );
+      if (isMounted.current) {
+        setSubmitError(
+          error instanceof RestClientError ? error.message : 'Could not reset password. Try again.',
+        );
+      }
     } finally {
       submitInFlight.current = false;
-      setIsSubmitting(false);
+      if (isMounted.current) setIsSubmitting(false);
     }
   }
 
@@ -67,9 +102,16 @@ function ResetPasswordForm({token}: {token: string}) {
         title="Password updated"
         description="You can now sign in with your new password."
       >
-        <Link href="./sign-in" style={styles.primaryLink}>
-          Go to sign in
-        </Link>
+        <View style={styles.actions}>
+          {sessionCleanupError ? (
+            <Text selectable accessibilityLiveRegion="polite" style={styles.error}>
+              {sessionCleanupError}
+            </Text>
+          ) : null}
+          <Link href="/" style={styles.primaryLink}>
+            Continue
+          </Link>
+        </View>
       </AuthScreen>
     );
   }
@@ -121,6 +163,7 @@ function ResetPasswordForm({token}: {token: string}) {
 }
 
 const styles = StyleSheet.create({
+  actions: {gap: 16},
   button: {
     alignItems: 'center',
     backgroundColor: '#208aef',

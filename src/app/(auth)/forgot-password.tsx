@@ -1,5 +1,5 @@
 import {Link} from 'expo-router';
-import {useRef, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {ActivityIndicator, Pressable, StyleSheet, Text, View} from 'react-native';
 
 import {RestClientError} from '@/api';
@@ -13,7 +13,15 @@ export default function ForgotPassword() {
   const [submitError, setSubmitError] = useState<string>();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSent, setIsSent] = useState(false);
+  const isMounted = useRef(true);
   const submitInFlight = useRef(false);
+
+  useEffect(() => {
+    isMounted.current = true;
+    return () => {
+      isMounted.current = false;
+    };
+  }, []);
 
   async function submit() {
     if (submitInFlight.current) return;
@@ -28,16 +36,18 @@ export default function ForgotPassword() {
     setIsSubmitting(true);
     try {
       await authApi.forgotPassword(normalizedEmail);
-      setIsSent(true);
+      if (isMounted.current) setIsSent(true);
     } catch (error) {
-      setSubmitError(
-        error instanceof RestClientError
-          ? error.message
-          : 'Could not request a reset link. Try again.',
-      );
+      if (isMounted.current) {
+        setSubmitError(
+          error instanceof RestClientError
+            ? error.message
+            : 'Could not request a reset link. Try again.',
+        );
+      }
     } finally {
       submitInFlight.current = false;
-      setIsSubmitting(false);
+      if (isMounted.current) setIsSubmitting(false);
     }
   }
 
@@ -66,6 +76,7 @@ export default function ForgotPassword() {
           error={emailError}
           keyboardType="email-address"
           label="Email"
+          editable={!isSubmitting}
           onChangeText={setEmail}
           onSubmitEditing={() => void submit()}
           returnKeyType="done"

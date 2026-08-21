@@ -50,6 +50,7 @@ describe('<Index />', () => {
     await fireEvent.press(screen.getByRole('button', {name: 'Log out'}));
 
     await waitFor(() => expect(screen.getByRole('button', {name: 'Log out'})).toBeEnabled());
+    expect(screen.getByText('Could not clear the local session. Try again.')).toBeOnTheScreen();
     expect(logout).not.toHaveBeenCalled();
   });
 });
