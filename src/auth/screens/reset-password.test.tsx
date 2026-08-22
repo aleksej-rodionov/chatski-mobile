@@ -8,6 +8,8 @@ import ResetPassword from '@/app/reset-password';
 
 jest.mock('expo-router', () => ({
   Link: ({children}: {children: React.ReactNode}) => <MockText>{children}</MockText>,
+  useFocusEffect: (callback: () => void | (() => void)) =>
+    jest.requireActual('react').useEffect(callback, [callback]),
   useLocalSearchParams: jest.fn(),
 }));
 
@@ -147,5 +149,37 @@ describe('<ResetPassword />', () => {
     await fireEvent.press(screen.getByRole('button', {name: 'Reset password'}));
 
     await waitFor(() => expect(screen.getByText('Password updated')).toBeOnTheScreen());
+  });
+
+  it('does not clear a newer session after leaving the route', async () => {
+    const clearSession = jest.fn().mockResolvedValue(undefined);
+    jest.mocked(useSession).mockReturnValue({
+      clearSession,
+      isBootstrapping: false,
+      session: {accessToken: 'old-access-token', refreshToken: 'old-refresh-token'},
+      setSession: jest.fn(),
+    });
+    jest.mocked(useLocalSearchParams).mockReturnValue({token: 'reset-token'});
+    let resolveReset!: () => void;
+    const reset = new Promise<void>(resolve => {
+      resolveReset = resolve;
+    });
+    jest.spyOn(authApi, 'resetPassword').mockReturnValue(reset);
+    const view = await render(<ResetPassword />);
+
+    await fireEvent.changeText(screen.getByLabelText('New password'), 'new-secure-password');
+    await fireEvent.changeText(
+      screen.getByLabelText('Confirm new password'),
+      'new-secure-password',
+    );
+    await fireEvent.press(screen.getByRole('button', {name: 'Reset password'}));
+    await waitFor(() => expect(authApi.resetPassword).toHaveBeenCalled());
+    await view.unmount();
+
+    resolveReset();
+    await reset;
+    await Promise.resolve();
+
+    expect(clearSession).not.toHaveBeenCalled();
   });
 });

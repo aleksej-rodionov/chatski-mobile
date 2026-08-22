@@ -1,5 +1,5 @@
-import {Link} from 'expo-router';
-import {useEffect, useRef, useState} from 'react';
+import {Link, useFocusEffect} from 'expo-router';
+import {useCallback, useEffect, useRef, useState} from 'react';
 import {ActivityIndicator, Pressable, StyleSheet, Text, View} from 'react-native';
 
 import {RestClientError} from '@/api';
@@ -15,6 +15,7 @@ export default function SignIn() {
   const [submitError, setSubmitError] = useState<string>();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const isMounted = useRef(true);
+  const routeEpoch = useRef(0);
   const submitInFlight = useRef(false);
 
   useEffect(() => {
@@ -23,6 +24,15 @@ export default function SignIn() {
       isMounted.current = false;
     };
   }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      const focusedEpoch = ++routeEpoch.current;
+      return () => {
+        if (routeEpoch.current === focusedEpoch) routeEpoch.current += 1;
+      };
+    }, []),
+  );
 
   async function submit() {
     if (submitInFlight.current) return;
@@ -36,8 +46,10 @@ export default function SignIn() {
 
     submitInFlight.current = true;
     setIsSubmitting(true);
+    const submissionEpoch = routeEpoch.current;
     try {
       const {accessToken, refreshToken} = await authApi.login(input);
+      if (routeEpoch.current !== submissionEpoch) return;
       await setSession({accessToken, refreshToken});
     } catch (error) {
       if (isMounted.current) {

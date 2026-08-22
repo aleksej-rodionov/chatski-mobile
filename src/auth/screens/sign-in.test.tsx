@@ -11,6 +11,8 @@ jest.mock('expo-router', () => ({
       {children}
     </MockText>
   ),
+  useFocusEffect: (callback: () => void | (() => void)) =>
+    jest.requireActual('react').useEffect(callback, [callback]),
 }));
 
 jest.mock('@/auth/session-provider', () => ({useSession: jest.fn()}));
@@ -66,6 +68,34 @@ describe('<SignIn />', () => {
       expect(screen.queryByTestId('link-./forgot-password')).not.toBeOnTheScreen();
       expect(screen.queryByTestId('link-./sign-up')).not.toBeOnTheScreen();
     });
+  });
+
+  it('ignores a login response after leaving the route', async () => {
+    const setSession = jest.fn().mockResolvedValue(undefined);
+    jest.mocked(useSession).mockReturnValue({
+      clearSession: jest.fn(),
+      isBootstrapping: false,
+      session: null,
+      setSession,
+    });
+    let resolveLogin!: (value: Awaited<ReturnType<typeof authApi.login>>) => void;
+    const login = new Promise<Awaited<ReturnType<typeof authApi.login>>>(resolve => {
+      resolveLogin = resolve;
+    });
+    jest.spyOn(authApi, 'login').mockReturnValue(login);
+    const view = await render(<SignIn />);
+
+    await fireEvent.changeText(screen.getByLabelText('Email'), 'user@example.com');
+    await fireEvent.changeText(screen.getByLabelText('Password'), 'secure-password');
+    await fireEvent.press(screen.getByRole('button', {name: 'Sign in'}));
+    await waitFor(() => expect(authApi.login).toHaveBeenCalled());
+    await view.unmount();
+
+    resolveLogin({accessToken: 'old-access-token', refreshToken: 'old-refresh-token'} as never);
+    await login;
+    await Promise.resolve();
+
+    expect(setSession).not.toHaveBeenCalled();
   });
 
   it('shows validation errors without making a request', async () => {

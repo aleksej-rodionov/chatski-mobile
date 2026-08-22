@@ -1,5 +1,5 @@
-import {Link, useLocalSearchParams} from 'expo-router';
-import {useEffect, useRef, useState} from 'react';
+import {Link, useFocusEffect, useLocalSearchParams} from 'expo-router';
+import {useCallback, useEffect, useRef, useState} from 'react';
 import {ActivityIndicator, Pressable, StyleSheet, Text, View} from 'react-native';
 
 import {RestClientError} from '@/api';
@@ -50,6 +50,7 @@ function ResetPasswordForm({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isComplete, setIsComplete] = useState(false);
   const isMounted = useRef(true);
+  const routeEpoch = useRef(0);
   const submitInFlight = useRef(false);
 
   useEffect(() => {
@@ -58,6 +59,15 @@ function ResetPasswordForm({
       isMounted.current = false;
     };
   }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      const focusedEpoch = ++routeEpoch.current;
+      return () => {
+        if (routeEpoch.current === focusedEpoch) routeEpoch.current += 1;
+      };
+    }, []),
+  );
 
   async function submit() {
     if (submitInFlight.current) return;
@@ -72,8 +82,10 @@ function ResetPasswordForm({
 
     submitInFlight.current = true;
     setIsSubmitting(true);
+    const submissionEpoch = routeEpoch.current;
     try {
       await authApi.resetPassword(token, password);
+      if (routeEpoch.current !== submissionEpoch) return;
       if (isMounted.current) setIsComplete(true);
       if (shouldClearSession) {
         void clearSession().catch(() => {
