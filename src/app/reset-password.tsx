@@ -122,6 +122,7 @@ function ResetPasswordForm({
         <FormField
           autoCapitalize="none"
           autoComplete="new-password"
+          editable={!isSubmitting}
           error={passwordError}
           label="New password"
           onChangeText={setPassword}
@@ -132,6 +133,7 @@ function ResetPasswordForm({
         <FormField
           autoCapitalize="none"
           autoComplete="new-password"
+          editable={!isSubmitting}
           error={confirmationError}
           label="Confirm new password"
           onChangeText={setConfirmation}

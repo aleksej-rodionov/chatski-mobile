@@ -40,6 +40,24 @@ describe('<ResetPassword />', () => {
     expect(useSession().clearSession).not.toHaveBeenCalled();
   });
 
+  it('prevents password edits while the reset request is pending', async () => {
+    jest.mocked(useLocalSearchParams).mockReturnValue({token: 'reset-token'});
+    jest.spyOn(authApi, 'resetPassword').mockReturnValue(new Promise(() => undefined));
+    await render(<ResetPassword />);
+
+    await fireEvent.changeText(screen.getByLabelText('New password'), 'new-secure-password');
+    await fireEvent.changeText(
+      screen.getByLabelText('Confirm new password'),
+      'new-secure-password',
+    );
+    await fireEvent.press(screen.getByRole('button', {name: 'Reset password'}));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('New password')).toHaveProp('editable', false);
+      expect(screen.getByLabelText('Confirm new password')).toHaveProp('editable', false);
+    });
+  });
+
   it('rejects an incomplete deep link without making a request', async () => {
     jest.mocked(useLocalSearchParams).mockReturnValue({});
     const resetPassword = jest.spyOn(authApi, 'resetPassword');
