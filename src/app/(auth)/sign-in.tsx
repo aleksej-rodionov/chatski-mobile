@@ -65,6 +65,7 @@ export default function SignIn() {
         <FormField
           autoCapitalize="none"
           autoComplete="email"
+          editable={!isSubmitting}
           error={errors.email}
           keyboardType="email-address"
           label="Email"
@@ -75,6 +76,7 @@ export default function SignIn() {
         <FormField
           autoCapitalize="none"
           autoComplete="current-password"
+          editable={!isSubmitting}
           error={errors.password}
           label="Password"
           onChangeText={setPassword}

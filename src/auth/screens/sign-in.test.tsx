@@ -42,6 +42,26 @@ describe('<SignIn />', () => {
     });
   });
 
+  it('prevents credential edits while login is pending', async () => {
+    jest.mocked(useSession).mockReturnValue({
+      clearSession: jest.fn(),
+      isBootstrapping: false,
+      session: null,
+      setSession: jest.fn(),
+    });
+    jest.spyOn(authApi, 'login').mockReturnValue(new Promise(() => undefined));
+    await render(<SignIn />);
+
+    await fireEvent.changeText(screen.getByLabelText('Email'), 'user@example.com');
+    await fireEvent.changeText(screen.getByLabelText('Password'), 'secure-password');
+    await fireEvent.press(screen.getByRole('button', {name: 'Sign in'}));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Email')).toHaveProp('editable', false);
+      expect(screen.getByLabelText('Password')).toHaveProp('editable', false);
+    });
+  });
+
   it('shows validation errors without making a request', async () => {
     jest.mocked(useSession).mockReturnValue({
       clearSession: jest.fn(),
