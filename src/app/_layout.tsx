@@ -35,6 +35,7 @@ export function RootNavigator() {
       <Stack.Protected guard={canAccessAuth}>
         <Stack.Screen name="(auth)" />
       </Stack.Protected>
+      <Stack.Screen name="reset-password" />
     </Stack>
   );
 }

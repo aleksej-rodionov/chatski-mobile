@@ -16,6 +16,9 @@ function createStorage(restoredSession: SessionTokens | null = null) {
     clear: jest.fn<Promise<void>, []>().mockResolvedValue(),
     restore: jest.fn<Promise<SessionTokens | null>, []>().mockResolvedValue(restoredSession),
     save: jest.fn<Promise<void>, [SessionTokens]>().mockResolvedValue(),
+    saveIfCurrent: jest
+      .fn<Promise<boolean>, [SessionTokens, () => boolean]>()
+      .mockImplementation(async (_tokens, isCurrent) => isCurrent()),
     subscribe: jest.fn((listener: (tokens: SessionTokens | null) => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -68,7 +71,7 @@ describe('SessionProvider', () => {
     await act(async () => {
       await result.current.setSession(tokens);
     });
-    expect(storage.save).toHaveBeenCalledWith(tokens);
+    expect(storage.saveIfCurrent).toHaveBeenCalledWith(tokens, expect.any(Function));
     expect(result.current.session).toEqual(tokens);
 
     await act(async () => {

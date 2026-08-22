@@ -4,7 +4,7 @@ import {Text as MockText} from 'react-native';
 
 import {authApi} from '@/auth';
 
-import VerificationSent from './verification-sent';
+import VerificationSent from '@/app/(auth)/verification-sent';
 
 jest.mock('expo-router', () => ({
   Link: ({children}: {children: React.ReactNode}) => <MockText>{children}</MockText>,
