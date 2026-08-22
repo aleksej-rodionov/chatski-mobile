@@ -1,5 +1,15 @@
+import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
+import {useState} from 'react';
 import {Stack} from 'expo-router/stack';
 
 export default function AppLayout() {
-  return <Stack />;
+  const [queryClient] = useState(() => new QueryClient());
+
+  return (
+    <QueryClientProvider client={queryClient}>
+      <Stack>
+        <Stack.Screen name="index" options={{title: 'Chatski'}} />
+      </Stack>
+    </QueryClientProvider>
+  );
 }
