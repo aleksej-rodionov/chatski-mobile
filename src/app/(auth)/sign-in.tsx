@@ -57,7 +57,12 @@ export default function SignIn() {
       description="Sign in with your verified email address."
       footer={
         <Text style={styles.footer}>
-          New to Chatski? <Link href="./sign-up">Create account</Link>
+          New to Chatski?{' '}
+          {isSubmitting ? (
+            <Text style={styles.disabledLink}>Create account</Text>
+          ) : (
+            <Link href="./sign-up">Create account</Link>
+          )}
         </Text>
       }
     >
@@ -85,9 +90,13 @@ export default function SignIn() {
           secureTextEntry
           value={password}
         />
-        <Link href="./forgot-password" style={styles.forgotLink}>
-          Forgot password?
-        </Link>
+        {isSubmitting ? (
+          <Text style={[styles.forgotLink, styles.disabledLink]}>Forgot password?</Text>
+        ) : (
+          <Link href="./forgot-password" style={styles.forgotLink}>
+            Forgot password?
+          </Link>
+        )}
         {submitError ? (
           <Text selectable accessibilityLiveRegion="polite" style={styles.error}>
             {submitError}
@@ -121,6 +130,7 @@ const styles = StyleSheet.create({
   },
   buttonPressed: {opacity: 0.8},
   buttonText: {color: '#ffffff', fontSize: 16, fontWeight: '700'},
+  disabledLink: {opacity: 0.5},
   error: {color: '#c5221f', fontSize: 14},
   footer: {color: '#59636e', textAlign: 'center'},
   forgotLink: {color: '#0969c3', textAlign: 'right'},

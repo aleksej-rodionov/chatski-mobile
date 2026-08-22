@@ -6,7 +6,11 @@ import {authApi, useSession} from '@/auth';
 import SignIn from '@/app/(auth)/sign-in';
 
 jest.mock('expo-router', () => ({
-  Link: ({children}: {children: React.ReactNode}) => <MockText>{children}</MockText>,
+  Link: ({children, href}: {children: React.ReactNode; href: string}) => (
+    <MockText accessibilityRole="link" testID={`link-${href}`}>
+      {children}
+    </MockText>
+  ),
 }));
 
 jest.mock('@/auth/session-provider', () => ({useSession: jest.fn()}));
@@ -59,6 +63,8 @@ describe('<SignIn />', () => {
     await waitFor(() => {
       expect(screen.getByLabelText('Email')).toHaveProp('editable', false);
       expect(screen.getByLabelText('Password')).toHaveProp('editable', false);
+      expect(screen.queryByTestId('link-./forgot-password')).not.toBeOnTheScreen();
+      expect(screen.queryByTestId('link-./sign-up')).not.toBeOnTheScreen();
     });
   });
 
