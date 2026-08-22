@@ -1,5 +1,5 @@
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query';
-import {useState} from 'react';
+import {useRef, useState} from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -30,6 +30,7 @@ export function ProfileAndSearchScreen() {
   const [search, setSearch] = useState('');
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string>();
+  const logoutInFlight = useRef(false);
   const normalizedSearch = search.trim().toLowerCase();
   const validSearch = userSearchSchema.safeParse(normalizedSearch);
 
@@ -64,8 +65,9 @@ export function ProfileAndSearchScreen() {
   }
 
   async function logout() {
-    if (!session || isLoggingOut) return;
+    if (!session || logoutInFlight.current) return;
 
+    logoutInFlight.current = true;
     setIsLoggingOut(true);
     setLogoutError(undefined);
     try {
@@ -73,6 +75,7 @@ export function ProfileAndSearchScreen() {
       await clearSession();
       void authApi.logout(refreshToken).catch(() => undefined);
     } catch {
+      logoutInFlight.current = false;
       setIsLoggingOut(false);
       setLogoutError('Could not clear the local session. Try again.');
     }
