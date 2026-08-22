@@ -31,6 +31,7 @@ export function ProfileAndSearchScreen() {
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string>();
   const logoutInFlight = useRef(false);
+  const usernameUpdateInFlight = useRef(false);
   const normalizedSearch = search.trim().toLowerCase();
   const validSearch = userSearchSchema.safeParse(normalizedSearch);
 
@@ -53,6 +54,8 @@ export function ProfileAndSearchScreen() {
   const username = usernameDraft ?? profile.data?.user.username ?? '';
 
   function submitUsername() {
+    if (usernameUpdateInFlight.current) return;
+
     const parsed = usernameSchema.safeParse(username);
 
     if (!parsed.success) {
@@ -61,7 +64,12 @@ export function ProfileAndSearchScreen() {
     }
 
     setUsernameError(undefined);
-    updateUsername.mutate(parsed.data);
+    usernameUpdateInFlight.current = true;
+    updateUsername.mutate(parsed.data, {
+      onSettled: () => {
+        usernameUpdateInFlight.current = false;
+      },
+    });
   }
 
   async function logout() {
@@ -116,6 +124,7 @@ export function ProfileAndSearchScreen() {
                   onChangeText={value => {
                     setUsernameDraft(value);
                     setUsernameError(undefined);
+                    updateUsername.reset();
                   }}
                   style={[styles.input, usernameError ? styles.inputError : null]}
                   value={username}

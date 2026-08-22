@@ -80,6 +80,21 @@ describe('<ProfileAndSearchScreen />', () => {
     expect(search).not.toHaveBeenCalled();
   });
 
+  it('clears an outdated update error when the username changes', async () => {
+    mockSession();
+    jest.spyOn(usersApi, 'updateUsername').mockRejectedValue(new Error('conflict'));
+    await render(<ProfileAndSearchScreen />, {wrapper});
+    await screen.findByText('me@example.com');
+
+    await fireEvent.changeText(screen.getByLabelText('Username'), 'taken_name');
+    await fireEvent.press(screen.getByRole('button', {name: 'Save username'}));
+    expect(await screen.findByText('Could not update your username.')).toBeOnTheScreen();
+
+    await fireEvent.changeText(screen.getByLabelText('Username'), 'available_name');
+
+    expect(screen.queryByText('Could not update your username.')).not.toBeOnTheScreen();
+  });
+
   it('keeps logout retryable when local session clearing fails', async () => {
     const clearSession = jest.fn().mockRejectedValue(new Error('storage unavailable'));
     mockSession(clearSession);
