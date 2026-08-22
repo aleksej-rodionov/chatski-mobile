@@ -1,4 +1,5 @@
 import type * as ExpoSecureStore from 'expo-secure-store';
+import {waitFor} from '@testing-library/react-native';
 
 import {SecureSessionStorage, type SessionTokens} from './session-storage';
 
@@ -36,6 +37,31 @@ describe('SecureSessionStorage', () => {
       'chatski.session.v1',
       JSON.stringify(tokens),
     );
+  });
+
+  it('rolls back an obsolete session before publishing it', async () => {
+    const secureStore = createSecureStore();
+    secureStore.getItemAsync.mockResolvedValue(null);
+    secureStore.deleteItemAsync.mockResolvedValue();
+    let finishWrite!: () => void;
+    secureStore.setItemAsync.mockReturnValue(
+      new Promise<void>(resolve => {
+        finishWrite = resolve;
+      }),
+    );
+    const storage = new SecureSessionStorage(secureStore);
+    const listener = jest.fn();
+    storage.subscribe(listener);
+    let isCurrent = true;
+
+    const save = storage.saveIfCurrent(tokens, () => isCurrent);
+    await waitFor(() => expect(secureStore.setItemAsync).toHaveBeenCalled());
+    isCurrent = false;
+    finishWrite();
+
+    await expect(save).resolves.toBe(false);
+    expect(secureStore.deleteItemAsync).toHaveBeenCalledWith('chatski.session.v1');
+    expect(listener).not.toHaveBeenCalled();
   });
 
   it('restores a valid token pair', async () => {

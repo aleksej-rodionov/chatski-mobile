@@ -37,10 +37,13 @@ describe('<SignIn />', () => {
     await fireEvent.press(screen.getByRole('button', {name: 'Sign in'}));
 
     await waitFor(() =>
-      expect(setSession).toHaveBeenCalledWith({
-        accessToken: 'access-token',
-        refreshToken: 'refresh-token',
-      }),
+      expect(setSession).toHaveBeenCalledWith(
+        {
+          accessToken: 'access-token',
+          refreshToken: 'refresh-token',
+        },
+        expect.any(Function),
+      ),
     );
     expect(authApi.login).toHaveBeenCalledWith({
       email: 'user@example.com',
@@ -96,6 +99,44 @@ describe('<SignIn />', () => {
     await Promise.resolve();
 
     expect(setSession).not.toHaveBeenCalled();
+  });
+
+  it('cancels the session commit when the route loses focus during storage', async () => {
+    let finishStorage!: () => void;
+    const storage = new Promise<void>(resolve => {
+      finishStorage = resolve;
+    });
+    let committed = false;
+    const setSession = jest.fn(
+      async (_tokens: unknown, isCurrent: () => boolean): Promise<boolean> => {
+        await storage;
+        committed = isCurrent();
+        return committed;
+      },
+    );
+    jest.mocked(useSession).mockReturnValue({
+      clearSession: jest.fn(),
+      isBootstrapping: false,
+      session: null,
+      setSession,
+    });
+    jest.spyOn(authApi, 'login').mockResolvedValue({
+      accessToken: 'access-token',
+      refreshToken: 'refresh-token',
+    } as never);
+    const view = await render(<SignIn />);
+
+    await fireEvent.changeText(screen.getByLabelText('Email'), 'user@example.com');
+    await fireEvent.changeText(screen.getByLabelText('Password'), 'secure-password');
+    await fireEvent.press(screen.getByRole('button', {name: 'Sign in'}));
+    await waitFor(() => expect(setSession).toHaveBeenCalled());
+    await view.unmount();
+
+    finishStorage();
+    await storage;
+    await Promise.resolve();
+
+    expect(committed).toBe(false);
   });
 
   it('shows validation errors without making a request', async () => {

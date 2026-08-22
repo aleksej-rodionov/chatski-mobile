@@ -50,7 +50,7 @@ export default function SignIn() {
     try {
       const {accessToken, refreshToken} = await authApi.login(input);
       if (routeEpoch.current !== submissionEpoch) return;
-      await setSession({accessToken, refreshToken});
+      await setSession({accessToken, refreshToken}, () => routeEpoch.current === submissionEpoch);
     } catch (error) {
       if (isMounted.current) {
         setSubmitError(

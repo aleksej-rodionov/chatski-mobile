@@ -14,6 +14,7 @@ type SessionStorage = {
   clear(): Promise<void>;
   restore(): Promise<SessionTokens | null>;
   save(tokens: SessionTokens): Promise<void>;
+  saveIfCurrent(tokens: SessionTokens, isCurrent: () => boolean): Promise<boolean>;
   subscribe(listener: (tokens: SessionTokens | null) => void): () => void;
 };
 
@@ -21,7 +22,7 @@ type SessionContextValue = {
   isBootstrapping: boolean;
   session: SessionTokens | null;
   clearSession(): Promise<void>;
-  setSession(tokens: SessionTokens): Promise<void>;
+  setSession(tokens: SessionTokens, isCurrent?: () => boolean): Promise<boolean>;
 };
 
 const SessionContext = createContext<SessionContextValue | null>(null);
@@ -67,9 +68,10 @@ export function SessionProvider({children, storage = sessionStorage}: SessionPro
   }, [storage]);
 
   const setSession = useCallback(
-    async (tokens: SessionTokens) => {
-      await storage.save(tokens);
-      setSessionState(tokens);
+    async (tokens: SessionTokens, isCurrent = () => true) => {
+      const saved = await storage.saveIfCurrent(tokens, isCurrent);
+      if (saved) setSessionState(tokens);
+      return saved;
     },
     [storage],
   );

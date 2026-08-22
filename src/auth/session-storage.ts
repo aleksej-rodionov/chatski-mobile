@@ -47,6 +47,29 @@ export class SecureSessionStorage {
     });
   }
 
+  async saveIfCurrent(tokens: SessionTokens, isCurrent: () => boolean): Promise<boolean> {
+    const validatedTokens = sessionTokensSchema.parse(tokens);
+
+    return this.runExclusive(async () => {
+      const previous = await this.read();
+      if (!isCurrent()) return false;
+
+      await this.store.setItemAsync(SESSION_STORAGE_KEY, JSON.stringify(validatedTokens));
+      if (!isCurrent()) {
+        if (previous === null) {
+          await this.store.deleteItemAsync(SESSION_STORAGE_KEY);
+        } else {
+          await this.store.setItemAsync(SESSION_STORAGE_KEY, JSON.stringify(previous));
+        }
+        return false;
+      }
+
+      this.revision += 1;
+      this.publish(validatedTokens);
+      return true;
+    });
+  }
+
   async restore(): Promise<SessionTokens | null> {
     return this.runExclusive(() => this.read());
   }
