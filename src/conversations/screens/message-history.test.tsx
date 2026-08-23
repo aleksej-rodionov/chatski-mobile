@@ -59,7 +59,7 @@ describe('<MessageHistoryScreen />', () => {
     expect(screen.queryByText('Original content')).not.toBeOnTheScreen();
   });
 
-  it('loads older messages with the next cursor', async () => {
+  it('loads older messages with the next cursor and places them above newer messages', async () => {
     const listMessages = jest
       .spyOn(conversationsApi, 'listMessages')
       .mockResolvedValueOnce({
@@ -87,6 +87,10 @@ describe('<MessageHistoryScreen />', () => {
       ),
     );
     expect(await screen.findByText('Older message')).toBeOnTheScreen();
+    expect(screen.getAllByText(/message|Hello there/).map(node => node.props.children)).toEqual([
+      'Older message',
+      'Hello there',
+    ]);
   });
 
   it('shows an empty state', async () => {

@@ -35,7 +35,9 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
       conversationsApi.listMessages(conversationId, pageParam, signal),
     getNextPageParam: lastPage => lastPage.nextCursor,
   });
-  const messages = history.data?.pages.flatMap(page => page.messages) ?? [];
+  const messages = history.data
+    ? history.data.pages.toReversed().flatMap(page => page.messages)
+    : [];
 
   return (
     <FlatList
@@ -66,26 +68,42 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
               No messages yet.
             </Text>
           ) : null}
+          {history.hasNextPage ? (
+            <LoadOlderMessagesButton
+              disabled={history.isFetchingNextPage}
+              isLoading={history.isFetchingNextPage}
+              onPress={() => void history.fetchNextPage()}
+            />
+          ) : null}
         </View>
-      }
-      ListFooterComponent={
-        history.hasNextPage ? (
-          <Pressable
-            accessibilityRole="button"
-            disabled={history.isFetchingNextPage}
-            onPress={() => void history.fetchNextPage()}
-            style={({pressed}) => [styles.loadMore, pressed && styles.pressed]}
-          >
-            {history.isFetchingNextPage ? (
-              <ActivityIndicator accessibilityLabel="Loading older messages" />
-            ) : (
-              <Text style={styles.loadMoreText}>Load older messages</Text>
-            )}
-          </Pressable>
-        ) : null
       }
       renderItem={({item}) => <MessageRow message={item} />}
     />
+  );
+}
+
+function LoadOlderMessagesButton({
+  disabled,
+  isLoading,
+  onPress,
+}: {
+  disabled: boolean;
+  isLoading: boolean;
+  onPress(): void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      disabled={disabled}
+      onPress={onPress}
+      style={({pressed}) => [styles.loadMore, pressed && styles.pressed]}
+    >
+      {isLoading ? (
+        <ActivityIndicator accessibilityLabel="Loading older messages" />
+      ) : (
+        <Text style={styles.loadMoreText}>Load older messages</Text>
+      )}
+    </Pressable>
   );
 }
 
