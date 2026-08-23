@@ -22,7 +22,7 @@ function errorMessage(error: unknown, fallback: string) {
 }
 
 function sortMessagesByHistoryOrder(messages: Message[]) {
-  return messages.toSorted((left, right) => {
+  return [...messages].sort((left, right) => {
     const createdAtDiff = left.createdAt.getTime() - right.createdAt.getTime();
 
     return createdAtDiff === 0 ? left.id.localeCompare(right.id) : createdAtDiff;
