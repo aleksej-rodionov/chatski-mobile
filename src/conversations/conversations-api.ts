@@ -1,5 +1,5 @@
 import {authenticatedRestClient} from '@/api';
-import {conversationSchema} from '@/domain';
+import {conversationSchema, messagesPageSchema, type MessageCursor} from '@/domain';
 import {z} from 'zod';
 
 const conversationsResponseSchema = z.object({
@@ -20,6 +20,19 @@ export const conversationsApi = {
       json: {participantId},
       method: 'POST',
       responseSchema: conversationResponseSchema,
+    });
+  },
+
+  listMessages(conversationId: string, cursor?: MessageCursor | null, signal?: AbortSignal) {
+    return authenticatedRestClient.request(`/conversations/${conversationId}/messages`, {
+      query: cursor
+        ? {
+            beforeCreatedAt: cursor.beforeCreatedAt.toISOString(),
+            beforeId: cursor.beforeId,
+          }
+        : undefined,
+      responseSchema: messagesPageSchema,
+      signal,
     });
   },
 };

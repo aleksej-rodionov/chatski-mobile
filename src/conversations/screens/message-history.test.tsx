@@ -1,0 +1,102 @@
+import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
+import {fireEvent, render, screen, waitFor} from '@testing-library/react-native';
+import type {PropsWithChildren} from 'react';
+
+import type {Message, MessageCursor} from '@/domain';
+
+import {conversationsApi} from '../conversations-api';
+import {MessageHistoryScreen} from './message-history';
+
+const conversationId = '9160fc10-55dc-4e55-a6f9-dbd1cf1673d7';
+const sender = {id: '45b87159-58fb-420c-87e1-8343f702c9dc', username: 'alice'};
+const cursor: MessageCursor = {
+  beforeCreatedAt: new Date('2026-01-01T00:00:00.000Z'),
+  beforeId: '1df57c3f-4382-45c8-811b-49090a2c409b',
+};
+
+function wrapper({children}: PropsWithChildren) {
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: {gcTime: Number.POSITIVE_INFINITY, retry: false},
+    },
+  });
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+}
+
+function createMessage(overrides: Partial<Message> = {}): Message {
+  return {
+    clientMessageId: '066fd745-b52c-4220-a496-7851cbdf5043',
+    content: 'Hello there',
+    conversationId,
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    deletedAt: null,
+    id: '1df57c3f-4382-45c8-811b-49090a2c409b',
+    sender,
+    senderId: sender.id,
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+    ...overrides,
+  };
+}
+
+describe('<MessageHistoryScreen />', () => {
+  it('renders active and deleted messages distinctly', async () => {
+    jest.spyOn(conversationsApi, 'listMessages').mockResolvedValue({
+      messages: [
+        createMessage(),
+        createMessage({
+          content: 'Original content',
+          deletedAt: new Date('2026-01-01T00:01:00.000Z'),
+          id: '31fb6423-6d32-4ccb-bd59-558f8b024ebe',
+        }),
+      ],
+      nextCursor: null,
+    });
+
+    await render(<MessageHistoryScreen conversationId={conversationId} />, {wrapper});
+
+    expect(await screen.findByText('Hello there')).toBeOnTheScreen();
+    expect(screen.getByText('This message was deleted.')).toBeOnTheScreen();
+    expect(screen.queryByText('Original content')).not.toBeOnTheScreen();
+  });
+
+  it('loads older messages with the next cursor', async () => {
+    const listMessages = jest
+      .spyOn(conversationsApi, 'listMessages')
+      .mockResolvedValueOnce({
+        messages: [createMessage()],
+        nextCursor: cursor,
+      })
+      .mockResolvedValueOnce({
+        messages: [
+          createMessage({
+            content: 'Older message',
+            id: '47dd4145-4d08-4a02-8a0d-3517cfde2727',
+          }),
+        ],
+        nextCursor: null,
+      });
+
+    await render(<MessageHistoryScreen conversationId={conversationId} />, {wrapper});
+    await fireEvent.press(await screen.findByRole('button', {name: 'Load older messages'}));
+
+    await waitFor(() =>
+      expect(listMessages).toHaveBeenLastCalledWith(
+        conversationId,
+        cursor,
+        expect.any(AbortSignal),
+      ),
+    );
+    expect(await screen.findByText('Older message')).toBeOnTheScreen();
+  });
+
+  it('shows an empty state', async () => {
+    jest.spyOn(conversationsApi, 'listMessages').mockResolvedValue({
+      messages: [],
+      nextCursor: null,
+    });
+
+    await render(<MessageHistoryScreen conversationId={conversationId} />, {wrapper});
+
+    expect(await screen.findByText('No messages yet.')).toBeOnTheScreen();
+  });
+});

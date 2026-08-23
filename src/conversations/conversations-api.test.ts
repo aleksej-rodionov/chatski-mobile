@@ -29,4 +29,32 @@ describe('conversationsApi', () => {
       }),
     );
   });
+
+  it('loads conversation messages with the backend cursor pair', async () => {
+    const request = jest.spyOn(authenticatedRestClient, 'request').mockResolvedValue({
+      messages: [],
+      nextCursor: null,
+    });
+    const signal = new AbortController().signal;
+
+    await conversationsApi.listMessages(
+      '9160fc10-55dc-4e55-a6f9-dbd1cf1673d7',
+      {
+        beforeCreatedAt: new Date('2026-01-01T00:00:00.000Z'),
+        beforeId: '1df57c3f-4382-45c8-811b-49090a2c409b',
+      },
+      signal,
+    );
+
+    expect(request).toHaveBeenCalledWith(
+      '/conversations/9160fc10-55dc-4e55-a6f9-dbd1cf1673d7/messages',
+      expect.objectContaining({
+        query: {
+          beforeCreatedAt: '2026-01-01T00:00:00.000Z',
+          beforeId: '1df57c3f-4382-45c8-811b-49090a2c409b',
+        },
+        signal,
+      }),
+    );
+  });
 });
