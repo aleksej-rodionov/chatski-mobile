@@ -121,15 +121,7 @@ export class RealtimeConnection {
       }
     });
     this.networkSubscription = this.network.addNetworkStateListener(state => {
-      this.networkIsReachable = this.isReachable(state);
-
-      if (this.networkIsReachable) {
-        this.scheduleReconnect(0);
-      } else {
-        this.clearReconnectTimer();
-        this.closeTransport();
-        this.setStatus('offline');
-      }
+      this.applyNetworkState(state);
     });
     this.sessionUnsubscribe = this.session.subscribe(tokens => {
       this.closeTransport();
@@ -143,8 +135,7 @@ export class RealtimeConnection {
     });
 
     void this.network.getNetworkStateAsync().then(state => {
-      this.networkIsReachable = this.isReachable(state);
-      this.scheduleReconnect(0);
+      this.applyNetworkState(state);
     });
   }
 
@@ -257,6 +248,19 @@ export class RealtimeConnection {
 
   private isReachable(state: NetworkState): boolean {
     return state.isConnected !== false && state.isInternetReachable !== false;
+  }
+
+  private applyNetworkState(state: NetworkState): void {
+    this.networkIsReachable = this.isReachable(state);
+
+    if (this.networkIsReachable) {
+      this.scheduleReconnect(0);
+      return;
+    }
+
+    this.clearReconnectTimer();
+    this.closeTransport();
+    this.setStatus('offline');
   }
 
   private scheduleReconnect(delayMs = this.nextReconnectDelay()): void {
