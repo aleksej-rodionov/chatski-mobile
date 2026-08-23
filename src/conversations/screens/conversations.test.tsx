@@ -77,9 +77,35 @@ describe('<ConversationsScreen />', () => {
     await fireEvent.changeText(screen.getByLabelText('Find a person'), 'Alice');
     await fireEvent.press(await screen.findByRole('button', {name: '@alice Start'}));
 
-    await waitFor(() => expect(createDirect).toHaveBeenCalledWith(alice.id, expect.anything()));
+    await waitFor(() =>
+      expect(createDirect).toHaveBeenCalledWith(alice.id, expect.anything()),
+    );
     expect(await screen.findByText('Direct conversation')).toBeOnTheScreen();
     expect(screen.getByLabelText('Find a person')).toHaveDisplayValue('');
+  });
+
+  it('preserves a newer search after an older direct creation succeeds', async () => {
+    mockInitialData();
+    jest.spyOn(usersApi, 'search').mockResolvedValue({users: [alice]});
+    let resolveCreation: ((value: {conversation: Conversation}) => void) | undefined;
+    jest.spyOn(conversationsApi, 'createDirect').mockImplementation(
+      () =>
+        new Promise(resolve => {
+          resolveCreation = resolve;
+        }),
+    );
+    await render(<ConversationsScreen />, {wrapper});
+
+    await fireEvent.changeText(screen.getByLabelText('Find a person'), 'alice');
+    await fireEvent.press(await screen.findByRole('button', {name: '@alice Start'}));
+    await fireEvent.changeText(screen.getByLabelText('Find a person'), 'bob');
+
+    await act(async () => {
+      resolveCreation?.({conversation});
+    });
+
+    expect(screen.getByLabelText('Find a person')).toHaveDisplayValue('bob');
+    expect(await screen.findByText('Direct conversation')).toBeOnTheScreen();
   });
 
   it('cancels an older list request before inserting a created conversation', async () => {

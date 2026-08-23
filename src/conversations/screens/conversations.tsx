@@ -43,8 +43,9 @@ export function ConversationsScreen() {
     queryFn: ({signal}) => usersApi.search(normalizedSearch, signal),
   });
   const createDirect = useMutation({
-    mutationFn: conversationsApi.createDirect,
-    onSuccess: async ({conversation}) => {
+    mutationFn: ({participantId}: {participantId: string; search: string}) =>
+      conversationsApi.createDirect(participantId),
+    onSuccess: async ({conversation}, {search: submittedSearch}) => {
       await queryClient.cancelQueries({queryKey: conversationsQueryKey});
       queryClient.setQueryData<{conversations: Conversation[]}>(conversationsQueryKey, current => ({
         conversations: [
@@ -52,7 +53,9 @@ export function ConversationsScreen() {
           ...(current?.conversations.filter(item => item.id !== conversation.id) ?? []),
         ],
       }));
-      setSearch('');
+      setSearch(currentSearch =>
+        currentSearch.trim().toLowerCase() === submittedSearch ? '' : currentSearch,
+      );
     },
   });
   const users = profile.isSuccess
@@ -127,7 +130,9 @@ export function ConversationsScreen() {
                   <UserResult
                     disabled={createDirect.isPending}
                     key={user.id}
-                    onPress={() => createDirect.mutate(user.id)}
+                    onPress={() =>
+                      createDirect.mutate({participantId: user.id, search: normalizedSearch})
+                    }
                     user={user}
                   />
                 ))
