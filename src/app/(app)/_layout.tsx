@@ -9,6 +9,7 @@ export default function AppLayout() {
     <QueryClientProvider client={queryClient}>
       <Stack>
         <Stack.Screen name="index" options={{title: 'Chatski'}} />
+        <Stack.Screen name="conversations/[conversationId]" options={{title: 'Messages'}} />
         <Stack.Screen name="profile" options={{title: 'Profile'}} />
       </Stack>
     </QueryClientProvider>

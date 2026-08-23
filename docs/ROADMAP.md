@@ -17,7 +17,7 @@ Status values: `todo`, `in progress`, `done`, `blocked`.
 | 11  | done   | Login, logout, forgot password and reset-password deep link                          |
 | 12  | done   | Current profile, username update and user search                                     |
 | 13  | done   | Direct conversation creation and conversation list                                   |
-| 14  | todo   | Message history with cursor pagination and deleted-message rendering                 |
+| 14  | done   | Message history with cursor pagination and deleted-message rendering                 |
 | 15  | todo   | WebSocket transport, validation, reconnect and lifecycle handling                    |
 | 16  | todo   | Optimistic durable outbox with idempotent retry and REST fallback                    |
 | 17  | todo   | Realtime query-cache reconciliation and post-reconnect refetch                       |

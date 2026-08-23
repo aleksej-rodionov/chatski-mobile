@@ -173,9 +173,7 @@ export function ConversationsScreen() {
           ) : null}
         </View>
       }
-      renderItem={({item}) => (
-        <ConversationRow conversation={item} currentUserId={currentUserId} />
-      )}
+      renderItem={({item}) => <ConversationRow conversation={item} currentUserId={currentUserId} />}
     />
   );
 }
@@ -218,21 +216,33 @@ function ConversationRow({
       : otherParticipants.map(user => `@${user.username}`).join(', ') || 'Group conversation';
 
   return (
-    <View accessibilityLabel={title} style={styles.conversationRow}>
-      <View style={styles.conversationText}>
-        <Text selectable numberOfLines={1} style={styles.conversationTitle}>
-          {title}
-        </Text>
-        <Text selectable style={styles.conversationType}>
-          {conversation.type === 'DIRECT' ? 'Direct conversation' : 'Group conversation'}
-        </Text>
-      </View>
-      {conversation.unreadCount > 0 ? (
-        <View accessibilityLabel={`${conversation.unreadCount} unread`} style={styles.badge}>
-          <Text style={styles.badgeText}>{conversation.unreadCount}</Text>
+    <Link
+      href={{
+        pathname: '/conversations/[conversationId]',
+        params: {conversationId: conversation.id},
+      }}
+      asChild
+    >
+      <Pressable
+        accessibilityLabel={title}
+        accessibilityRole="button"
+        style={({pressed}) => [styles.conversationRow, pressed && styles.pressed]}
+      >
+        <View style={styles.conversationText}>
+          <Text selectable numberOfLines={1} style={styles.conversationTitle}>
+            {title}
+          </Text>
+          <Text selectable style={styles.conversationType}>
+            {conversation.type === 'DIRECT' ? 'Direct conversation' : 'Group conversation'}
+          </Text>
         </View>
-      ) : null}
-    </View>
+        {conversation.unreadCount > 0 ? (
+          <View accessibilityLabel={`${conversation.unreadCount} unread`} style={styles.badge}>
+            <Text style={styles.badgeText}>{conversation.unreadCount}</Text>
+          </View>
+        ) : null}
+      </Pressable>
+    </Link>
   );
 }
 
