@@ -61,6 +61,7 @@ export class RealtimeConnection {
   private readonly statusListeners = new Set<Listener<RealtimeConnectionStatus>>();
   private appStateSubscription: Removable | null = null;
   private networkSubscription: Removable | null = null;
+  private networkStateSequence = 0;
   private reconnectAttempt = 0;
   private reconnectTimer: TimerHandle | null = null;
   private sessionUnsubscribe: Unsubscribe | null = null;
@@ -113,6 +114,8 @@ export class RealtimeConnection {
     this.startGeneration += 1;
     const startGeneration = this.startGeneration;
     this.appIsActive = this.appState.currentState === 'active';
+    this.networkIsReachable = true;
+    const initialNetworkStateSequence = this.networkStateSequence;
     this.appStateSubscription = this.appState.addEventListener('change', state => {
       this.appIsActive = state === 'active';
 
@@ -125,6 +128,7 @@ export class RealtimeConnection {
       }
     });
     this.networkSubscription = this.network.addNetworkStateListener(state => {
+      this.networkStateSequence += 1;
       this.applyNetworkState(state);
     });
     this.sessionUnsubscribe = this.session.subscribe(tokens => {
@@ -140,7 +144,10 @@ export class RealtimeConnection {
 
     void this.network.getNetworkStateAsync().then(
       state => {
-        if (this.isCurrentStart(startGeneration)) {
+        if (
+          this.isCurrentStart(startGeneration) &&
+          this.networkStateSequence === initialNetworkStateSequence
+        ) {
           this.applyNetworkState(state);
         }
       },
@@ -214,8 +221,16 @@ export class RealtimeConnection {
     });
 
     this.transport = transport;
-    transport.subscribe(event => this.eventListeners.forEach(listener => listener(event)));
-    transport.subscribeErrors(error => this.errorListeners.forEach(listener => listener(error)));
+    transport.subscribe(event => {
+      if (this.transport === transport) {
+        this.eventListeners.forEach(listener => listener(event));
+      }
+    });
+    transport.subscribeErrors(error => {
+      if (this.transport === transport) {
+        this.errorListeners.forEach(listener => listener(error));
+      }
+    });
     transport.subscribeStatus(status => this.handleTransportStatus(transport, status));
 
     try {

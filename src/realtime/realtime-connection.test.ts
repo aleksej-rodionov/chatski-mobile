@@ -1,7 +1,8 @@
 import type {AppStateStatus} from 'react-native';
 
+import type {RealtimeEvent} from './realtime-event';
 import {RealtimeConnection} from './realtime-connection';
-import type {RealtimeTransportStatus} from './realtime-transport';
+import type {RealtimeTransportError, RealtimeTransportStatus} from './realtime-transport';
 
 const sessionTokens = {accessToken: 'access-token', refreshToken: 'refresh-token'};
 type NetworkState = {isConnected?: boolean; isInternetReachable?: boolean};
@@ -9,7 +10,17 @@ type NetworkState = {isConnected?: boolean; isInternetReachable?: boolean};
 class FakeTransport {
   readonly close = jest.fn();
   readonly connect = jest.fn();
+  private errorListener: ((error: RealtimeTransportError) => void) | null = null;
+  private eventListener: ((event: RealtimeEvent) => void) | null = null;
   private statusListener: ((status: RealtimeTransportStatus) => void) | null = null;
+
+  emitError(error: RealtimeTransportError): void {
+    this.errorListener?.(error);
+  }
+
+  emitEvent(event: RealtimeEvent): void {
+    this.eventListener?.(event);
+  }
 
   emitStatus(status: RealtimeTransportStatus): void {
     this.statusListener?.(status);
@@ -19,11 +30,13 @@ class FakeTransport {
     return true;
   }
 
-  subscribe(): () => void {
+  subscribe(listener: (event: RealtimeEvent) => void): () => void {
+    this.eventListener = listener;
     return jest.fn();
   }
 
-  subscribeErrors(): () => void {
+  subscribeErrors(listener: (error: RealtimeTransportError) => void): () => void {
+    this.errorListener = listener;
     return jest.fn();
   }
 
@@ -32,6 +45,17 @@ class FakeTransport {
     listener('idle');
     return jest.fn();
   }
+}
+
+function createDeferred<T>() {
+  let reject!: (reason?: unknown) => void;
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((promiseResolve, promiseReject) => {
+    resolve = promiseResolve;
+    reject = promiseReject;
+  });
+
+  return {promise, reject, resolve};
 }
 
 function createHarness(options: {networkSnapshot?: Promise<NetworkState>} = {}) {
@@ -123,6 +147,40 @@ describe('RealtimeConnection', () => {
     expect(harness.transports[0]?.connect).toHaveBeenCalled();
   });
 
+  it('does not let a stale initial network snapshot overwrite a listener update', async () => {
+    const snapshot = createDeferred<NetworkState>();
+    const harness = createHarness({networkSnapshot: snapshot.promise});
+    const statuses: string[] = [];
+    harness.connection.subscribeStatus(status => statuses.push(status));
+
+    harness.connection.start();
+    harness.networkListener?.({isConnected: true});
+    jest.runOnlyPendingTimers();
+    await flushPromises();
+    harness.transports[0]?.emitStatus('open');
+
+    snapshot.resolve({isConnected: false});
+    await flushPromises();
+
+    expect(harness.transports[0]?.close).not.toHaveBeenCalled();
+    expect(statuses).not.toContain('offline');
+  });
+
+  it('resets stale offline reachability when snapshot fallback schedules startup', async () => {
+    const harness = createHarness({networkSnapshot: Promise.reject(new Error('network failed'))});
+
+    harness.connection.start();
+    harness.networkListener?.({isConnected: false});
+    harness.connection.stop();
+    harness.appState.currentState = 'active';
+    harness.connection.start();
+    await flushPromises();
+    jest.runOnlyPendingTimers();
+    await flushPromises();
+
+    expect(harness.transports[0]?.connect).toHaveBeenCalled();
+  });
+
   it('retries with backoff when a connection attempt rejects', async () => {
     const harness = createHarness();
     harness.session.snapshot.mockRejectedValueOnce(new Error('secure store failed'));
@@ -162,5 +220,36 @@ describe('RealtimeConnection', () => {
     harness.networkListener?.({isConnected: false});
 
     expect(statuses).toContain('offline');
+  });
+
+  it('ignores events and errors from a retired transport', async () => {
+    const harness = createHarness();
+    const events: RealtimeEvent[] = [];
+    const errors: RealtimeTransportError[] = [];
+
+    harness.connection.subscribe(event => events.push(event));
+    harness.connection.subscribeErrors(error => errors.push(error));
+    harness.connection.start();
+    await flushPromises();
+    jest.runOnlyPendingTimers();
+    await flushPromises();
+    harness.sessionListener?.(sessionTokens);
+    jest.runOnlyPendingTimers();
+    await flushPromises();
+
+    const retiredTransport = harness.transports[0];
+    const currentTransport = harness.transports[1];
+    const event = {type: 'message.ack'} as RealtimeEvent;
+    const error = {type: 'send_failed'} as RealtimeTransportError;
+
+    retiredTransport?.emitEvent(event);
+    retiredTransport?.emitError(error);
+    expect(events).toEqual([]);
+    expect(errors).toEqual([]);
+
+    currentTransport?.emitEvent(event);
+    currentTransport?.emitError(error);
+    expect(events).toEqual([event]);
+    expect(errors).toEqual([error]);
   });
 });
