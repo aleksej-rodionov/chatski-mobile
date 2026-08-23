@@ -138,11 +138,18 @@ export class RealtimeConnection {
       }
     });
 
-    void this.network.getNetworkStateAsync().then(state => {
-      if (this.isCurrentStart(startGeneration)) {
-        this.applyNetworkState(state);
-      }
-    });
+    void this.network.getNetworkStateAsync().then(
+      state => {
+        if (this.isCurrentStart(startGeneration)) {
+          this.applyNetworkState(state);
+        }
+      },
+      () => {
+        if (this.isCurrentStart(startGeneration)) {
+          this.scheduleReconnect(0);
+        }
+      },
+    );
   }
 
   stop(): void {
