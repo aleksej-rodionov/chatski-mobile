@@ -1,0 +1,300 @@
+import {sessionStorage, type SessionSnapshot, type SessionTokens} from '@/auth';
+import {environment} from '@/config/environment';
+import * as Network from 'expo-network';
+import {AppState, type AppStateStatus} from 'react-native';
+
+import {type RealtimeEvent} from './realtime-event';
+import {
+  RealtimeTransport,
+  type RealtimeTransportError,
+  type RealtimeTransportStatus,
+  type WebSocketFactory,
+} from './realtime-transport';
+
+type Listener<T> = (value: T) => void;
+type Removable = {remove(): void};
+type Unsubscribe = () => void;
+
+type SessionStorage = {
+  snapshot(): Promise<SessionSnapshot>;
+  subscribe(listener: (tokens: SessionTokens | null) => void): Unsubscribe;
+};
+
+type AppStateSource = {
+  addEventListener(type: 'change', listener: (state: AppStateStatus) => void): Removable;
+  currentState: AppStateStatus;
+};
+
+type NetworkState = {
+  isConnected?: boolean;
+  isInternetReachable?: boolean;
+};
+
+type NetworkSource = {
+  addNetworkStateListener(listener: (state: NetworkState) => void): Removable;
+  getNetworkStateAsync(): Promise<NetworkState>;
+};
+
+type TimerHandle = ReturnType<typeof setTimeout>;
+
+type RealtimeConnectionOptions = {
+  appState?: AppStateSource;
+  baseDelayMs?: number;
+  maxDelayMs?: number;
+  network?: NetworkSource;
+  random?: () => number;
+  session?: SessionStorage;
+  transportFactory?: (options: {
+    accessToken: string;
+    url: string;
+    webSocketFactory?: WebSocketFactory;
+  }) => RealtimeTransport;
+  url?: string;
+  webSocketFactory?: WebSocketFactory;
+};
+
+export type RealtimeConnectionStatus = 'closed' | 'connecting' | 'offline' | 'open' | 'paused';
+
+export class RealtimeConnection {
+  private readonly eventListeners = new Set<Listener<RealtimeEvent>>();
+  private readonly errorListeners = new Set<Listener<RealtimeTransportError>>();
+  private readonly statusListeners = new Set<Listener<RealtimeConnectionStatus>>();
+  private appStateSubscription: Removable | null = null;
+  private networkSubscription: Removable | null = null;
+  private reconnectAttempt = 0;
+  private reconnectTimer: TimerHandle | null = null;
+  private sessionUnsubscribe: Unsubscribe | null = null;
+  private started = false;
+  private status: RealtimeConnectionStatus = 'closed';
+  private transport: RealtimeTransport | null = null;
+
+  constructor({
+    appState = AppState,
+    baseDelayMs = 1000,
+    maxDelayMs = 30000,
+    network = Network,
+    random = Math.random,
+    session = sessionStorage,
+    transportFactory = options => new RealtimeTransport(options),
+    url = environment.webSocketBaseUrl,
+    webSocketFactory,
+  }: RealtimeConnectionOptions = {}) {
+    this.appState = appState;
+    this.baseDelayMs = baseDelayMs;
+    this.maxDelayMs = maxDelayMs;
+    this.network = network;
+    this.random = random;
+    this.session = session;
+    this.transportFactory = transportFactory;
+    this.url = url;
+    this.webSocketFactory = webSocketFactory;
+    this.appIsActive = appState.currentState === 'active';
+  }
+
+  private readonly appState: AppStateSource;
+  private readonly baseDelayMs: number;
+  private readonly maxDelayMs: number;
+  private readonly network: NetworkSource;
+  private readonly random: () => number;
+  private readonly session: SessionStorage;
+  private readonly transportFactory: NonNullable<RealtimeConnectionOptions['transportFactory']>;
+  private readonly url: string;
+  private readonly webSocketFactory: WebSocketFactory | undefined;
+  private appIsActive: boolean;
+  private networkIsReachable = true;
+
+  start(): void {
+    if (this.started) {
+      return;
+    }
+
+    this.started = true;
+    this.appStateSubscription = this.appState.addEventListener('change', state => {
+      this.appIsActive = state === 'active';
+
+      if (this.appIsActive) {
+        this.scheduleReconnect(0);
+      } else {
+        this.clearReconnectTimer();
+        this.closeTransport();
+        this.setStatus('paused');
+      }
+    });
+    this.networkSubscription = this.network.addNetworkStateListener(state => {
+      this.networkIsReachable = this.isReachable(state);
+
+      if (this.networkIsReachable) {
+        this.scheduleReconnect(0);
+      } else {
+        this.clearReconnectTimer();
+        this.closeTransport();
+        this.setStatus('offline');
+      }
+    });
+    this.sessionUnsubscribe = this.session.subscribe(tokens => {
+      this.closeTransport();
+
+      if (tokens === null) {
+        this.clearReconnectTimer();
+        this.setStatus('closed');
+      } else {
+        this.scheduleReconnect(0);
+      }
+    });
+
+    void this.network.getNetworkStateAsync().then(state => {
+      this.networkIsReachable = this.isReachable(state);
+      this.scheduleReconnect(0);
+    });
+  }
+
+  stop(): void {
+    if (!this.started) {
+      return;
+    }
+
+    this.started = false;
+    this.clearReconnectTimer();
+    this.closeTransport(1000, 'client stopped');
+    this.appStateSubscription?.remove();
+    this.networkSubscription?.remove();
+    this.sessionUnsubscribe?.();
+    this.appStateSubscription = null;
+    this.networkSubscription = null;
+    this.sessionUnsubscribe = null;
+    this.setStatus('closed');
+  }
+
+  subscribe(listener: Listener<RealtimeEvent>): Unsubscribe {
+    this.eventListeners.add(listener);
+    return () => this.eventListeners.delete(listener);
+  }
+
+  subscribeErrors(listener: Listener<RealtimeTransportError>): Unsubscribe {
+    this.errorListeners.add(listener);
+    return () => this.errorListeners.delete(listener);
+  }
+
+  subscribeStatus(listener: Listener<RealtimeConnectionStatus>): Unsubscribe {
+    this.statusListeners.add(listener);
+    listener(this.status);
+    return () => this.statusListeners.delete(listener);
+  }
+
+  sendJson(payload: unknown): boolean {
+    return this.transport?.sendJson(payload) ?? false;
+  }
+
+  private async connect(): Promise<void> {
+    if (!this.canConnect() || this.transport !== null) {
+      return;
+    }
+
+    const snapshot = await this.session.snapshot();
+    const tokens = snapshot.tokens;
+
+    if (!this.canConnect() || this.transport !== null) {
+      return;
+    }
+
+    if (tokens === null) {
+      this.setStatus('closed');
+      return;
+    }
+
+    const transport = this.transportFactory({
+      accessToken: tokens.accessToken,
+      url: this.url,
+      webSocketFactory: this.webSocketFactory,
+    });
+
+    this.transport = transport;
+    transport.subscribe(event => this.eventListeners.forEach(listener => listener(event)));
+    transport.subscribeErrors(error => this.errorListeners.forEach(listener => listener(error)));
+    transport.subscribeStatus(status => this.handleTransportStatus(transport, status));
+    transport.connect();
+  }
+
+  private canConnect(): boolean {
+    return this.started && this.appIsActive && this.networkIsReachable;
+  }
+
+  private closeTransport(code?: number, reason?: string): void {
+    const transport = this.transport;
+
+    this.transport = null;
+    transport?.close(code, reason);
+  }
+
+  private handleTransportStatus(
+    transport: RealtimeTransport,
+    status: RealtimeTransportStatus,
+  ): void {
+    if (this.transport !== transport) {
+      return;
+    }
+
+    if (status === 'open') {
+      this.reconnectAttempt = 0;
+      this.setStatus('open');
+      return;
+    }
+
+    if (status === 'connecting') {
+      this.setStatus('connecting');
+      return;
+    }
+
+    if (status === 'closed') {
+      this.transport = null;
+      this.setStatus(this.networkIsReachable ? 'closed' : 'offline');
+
+      if (this.canConnect()) {
+        this.scheduleReconnect();
+      }
+    }
+  }
+
+  private isReachable(state: NetworkState): boolean {
+    return state.isConnected !== false && state.isInternetReachable !== false;
+  }
+
+  private scheduleReconnect(delayMs = this.nextReconnectDelay()): void {
+    if (!this.canConnect() || this.reconnectTimer !== null) {
+      return;
+    }
+
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.connect();
+    }, delayMs);
+  }
+
+  private nextReconnectDelay(): number {
+    const exponentialDelay = Math.min(
+      this.maxDelayMs,
+      this.baseDelayMs * 2 ** this.reconnectAttempt,
+    );
+    this.reconnectAttempt += 1;
+
+    return Math.round(exponentialDelay + exponentialDelay * 0.2 * this.random());
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private setStatus(status: RealtimeConnectionStatus): void {
+    if (this.status === status) {
+      return;
+    }
+
+    this.status = status;
+    this.statusListeners.forEach(listener => listener(status));
+  }
+}
+
+export const realtimeConnection = new RealtimeConnection();
