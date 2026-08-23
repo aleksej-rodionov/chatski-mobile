@@ -53,15 +53,17 @@ export function ConversationsScreen() {
           ...(current?.conversations.filter(item => item.id !== conversation.id) ?? []),
         ],
       }));
+      await queryClient.invalidateQueries({queryKey: conversationsQueryKey});
       setSearch(currentSearch =>
         currentSearch.trim().toLowerCase() === submittedSearch ? '' : currentSearch,
       );
     },
   });
-  const users = profile.isSuccess
-    ? (searchResults.data?.users ?? []).filter(user => user.id !== profile.data.user.id)
+  const currentUserId = profile.data?.user.id;
+  const users = currentUserId
+    ? (searchResults.data?.users ?? []).filter(user => user.id !== currentUserId)
     : [];
-  const conversationRows = profile.isSuccess ? (conversations.data?.conversations ?? []) : [];
+  const conversationRows = currentUserId ? (conversations.data?.conversations ?? []) : [];
 
   return (
     <FlatList
@@ -125,7 +127,7 @@ export function ConversationsScreen() {
                 {errorMessage(createDirect.error, 'Could not create the conversation.')}
               </Text>
             ) : null}
-            {profile.isSuccess
+            {currentUserId
               ? users.map(user => (
                   <UserResult
                     disabled={createDirect.isPending}
@@ -137,7 +139,7 @@ export function ConversationsScreen() {
                   />
                 ))
               : null}
-            {profile.isSuccess &&
+            {currentUserId &&
             validSearch.success &&
             searchResults.isSuccess &&
             users.length === 0 ? (
@@ -150,7 +152,7 @@ export function ConversationsScreen() {
           {profile.isPending || conversations.isPending ? (
             <ActivityIndicator accessibilityLabel="Loading conversations" />
           ) : null}
-          {profile.isError ? (
+          {profile.isError && !profile.data ? (
             <ErrorState
               message={errorMessage(profile.error, 'Could not identify the current user.')}
               retry={() => void profile.refetch()}
@@ -162,7 +164,7 @@ export function ConversationsScreen() {
               retry={() => void conversations.refetch()}
             />
           ) : null}
-          {profile.isSuccess &&
+          {currentUserId &&
           conversations.isSuccess &&
           conversations.data.conversations.length === 0 ? (
             <Text selectable style={styles.empty}>
@@ -172,7 +174,7 @@ export function ConversationsScreen() {
         </View>
       }
       renderItem={({item}) => (
-        <ConversationRow conversation={item} currentUserId={profile.data?.user.id} />
+        <ConversationRow conversation={item} currentUserId={currentUserId} />
       )}
     />
   );

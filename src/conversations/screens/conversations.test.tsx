@@ -6,7 +6,7 @@ import type {Conversation} from '@/domain';
 import {usersApi} from '@/users';
 
 import {conversationsApi} from '../conversations-api';
-import {ConversationsScreen} from './conversations';
+import {ConversationsScreen, conversationsQueryKey} from './conversations';
 
 const currentUser = {
   createdAt: new Date('2026-01-01T00:00:00.000Z'),
@@ -31,19 +31,47 @@ const conversation: Conversation = {
   updatedAt: new Date('2026-01-01T00:00:00.000Z'),
 };
 
-function wrapper({children}: PropsWithChildren) {
-  const client = new QueryClient({
+function createQueryClient() {
+  return new QueryClient({
     defaultOptions: {
       mutations: {gcTime: Number.POSITIVE_INFINITY},
       queries: {gcTime: Number.POSITIVE_INFINITY, retry: false},
     },
   });
+}
+
+function wrapper({children}: PropsWithChildren) {
+  const client = createQueryClient();
   return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 }
 
-function mockInitialData(conversations: Conversation[] = []) {
+function createWrapper(client: QueryClient) {
+  return function TestWrapper({children}: PropsWithChildren) {
+    return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+  };
+}
+
+function createConversation(id: string, username: string): Conversation {
+  const participant = {...alice, id: `${id}-participant`, username};
+  return {
+    ...conversation,
+    id,
+    participants: [
+      {...currentUser, joinedAt: new Date('2026-01-01T00:00:00.000Z')},
+      {...participant, joinedAt: new Date('2026-01-01T00:00:00.000Z')},
+    ],
+  };
+}
+
+function mockInitialData(
+  conversations: Conversation[] = [],
+  refetchedConversations: Conversation[] = conversations,
+) {
   jest.spyOn(usersApi, 'getCurrent').mockResolvedValue({user: currentUser});
-  jest.spyOn(conversationsApi, 'list').mockResolvedValue({conversations});
+  jest
+    .spyOn(conversationsApi, 'list')
+    .mockResolvedValueOnce({conversations})
+    .mockResolvedValue({conversations: refetchedConversations});
 }
 
 describe('<ConversationsScreen />', () => {
@@ -67,7 +95,7 @@ describe('<ConversationsScreen />', () => {
   });
 
   it('searches users and inserts a created direct conversation', async () => {
-    mockInitialData();
+    mockInitialData([], [conversation]);
     jest.spyOn(usersApi, 'search').mockResolvedValue({users: [alice]});
     const createDirect = jest
       .spyOn(conversationsApi, 'createDirect')
@@ -83,7 +111,7 @@ describe('<ConversationsScreen />', () => {
   });
 
   it('preserves a newer search after an older direct creation succeeds', async () => {
-    mockInitialData();
+    mockInitialData([], [conversation]);
     jest.spyOn(usersApi, 'search').mockResolvedValue({users: [alice]});
     let resolveCreation: ((value: {conversation: Conversation}) => void) | undefined;
     jest.spyOn(conversationsApi, 'createDirect').mockImplementation(
@@ -107,7 +135,7 @@ describe('<ConversationsScreen />', () => {
   });
 
   it('cancels an older list request before inserting a created conversation', async () => {
-    mockInitialData();
+    mockInitialData([], [conversation]);
     jest.spyOn(usersApi, 'search').mockResolvedValue({users: [alice]});
     jest.spyOn(conversationsApi, 'createDirect').mockResolvedValue({conversation});
     const cancelQueries = jest.spyOn(QueryClient.prototype, 'cancelQueries');
@@ -118,6 +146,44 @@ describe('<ConversationsScreen />', () => {
 
     await waitFor(() => expect(cancelQueries).toHaveBeenCalledWith({queryKey: ['conversations']}));
     expect(await screen.findByText('Direct conversation')).toBeOnTheScreen();
+  });
+
+  it('refetches conversations after inserting into an empty cache', async () => {
+    mockInitialData([], [conversation]);
+    jest.spyOn(usersApi, 'search').mockResolvedValue({users: [alice]});
+    jest.spyOn(conversationsApi, 'createDirect').mockResolvedValue({conversation});
+    const invalidateQueries = jest.spyOn(QueryClient.prototype, 'invalidateQueries');
+    await render(<ConversationsScreen />, {wrapper});
+
+    await fireEvent.changeText(screen.getByLabelText('Find a person'), 'alice');
+    await fireEvent.press(await screen.findByRole('button', {name: '@alice Start'}));
+
+    await waitFor(() =>
+      expect(invalidateQueries).toHaveBeenCalledWith({queryKey: conversationsQueryKey}),
+    );
+  });
+
+  it('keeps cached conversations visible after a profile refetch error', async () => {
+    const client = createQueryClient();
+    const cachedConversation = createConversation('cached-conversation', 'cached_user');
+    client.setQueryData(['users', 'me'], {user: currentUser});
+    client.setQueryData(conversationsQueryKey, {conversations: [cachedConversation]});
+    let rejectProfile: ((error: Error) => void) | undefined;
+    jest.spyOn(usersApi, 'getCurrent').mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          rejectProfile = reject;
+        }),
+    );
+    jest.spyOn(conversationsApi, 'list').mockResolvedValue({conversations: [cachedConversation]});
+    await render(<ConversationsScreen />, {wrapper: createWrapper(client)});
+
+    expect(await screen.findByText('@cached_user')).toBeOnTheScreen();
+    await act(async () => {
+      rejectProfile?.(new Error('profile unavailable'));
+    });
+
+    expect(screen.getByText('@cached_user')).toBeOnTheScreen();
   });
 
   it('does not guess the direct participant when the profile request fails', async () => {
