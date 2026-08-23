@@ -1,5 +1,5 @@
-import {ProfileAndSearchScreen} from '@/users';
+import {ConversationsScreen} from '@/conversations';
 
 export default function Index() {
-  return <ProfileAndSearchScreen />;
+  return <ConversationsScreen />;
 }
