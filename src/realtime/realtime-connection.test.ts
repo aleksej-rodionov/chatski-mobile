@@ -198,6 +198,82 @@ describe('RealtimeConnection', () => {
     expect(harness.transports[0]?.connect).toHaveBeenCalled();
   });
 
+  it('replaces a pending backoff retry when credentials change', async () => {
+    const harness = createHarness();
+
+    harness.connection.start();
+    await flushPromises();
+    jest.runOnlyPendingTimers();
+    await flushPromises();
+    harness.transports[0]?.emitStatus('closed');
+
+    expect(jest.getTimerCount()).toBe(1);
+
+    harness.sessionListener?.(sessionTokens);
+
+    expect(jest.getTimerCount()).toBe(1);
+    jest.runOnlyPendingTimers();
+    await flushPromises();
+
+    expect(harness.transports[1]?.connect).toHaveBeenCalled();
+  });
+
+  it('resets reconnect backoff when credentials change', async () => {
+    const harness = createHarness();
+
+    harness.connection.start();
+    await flushPromises();
+    jest.runOnlyPendingTimers();
+    await flushPromises();
+    harness.transports[0]?.emitStatus('closed');
+
+    jest.advanceTimersByTime(100);
+    await flushPromises();
+    harness.transports[1]?.emitStatus('closed');
+
+    harness.sessionListener?.(sessionTokens);
+    jest.runOnlyPendingTimers();
+    await flushPromises();
+    harness.transports[2]?.emitStatus('closed');
+
+    jest.advanceTimersByTime(99);
+    await flushPromises();
+    expect(harness.transports).toHaveLength(3);
+
+    jest.advanceTimersByTime(1);
+    await flushPromises();
+    expect(harness.transports[3]?.connect).toHaveBeenCalled();
+  });
+
+  it('resets reconnect backoff for each new lifecycle', async () => {
+    const harness = createHarness();
+
+    harness.connection.start();
+    await flushPromises();
+    jest.runOnlyPendingTimers();
+    await flushPromises();
+    harness.transports[0]?.emitStatus('closed');
+
+    jest.advanceTimersByTime(100);
+    await flushPromises();
+    harness.transports[1]?.emitStatus('closed');
+
+    harness.connection.stop();
+    harness.connection.start();
+    await flushPromises();
+    jest.runOnlyPendingTimers();
+    await flushPromises();
+    harness.transports[2]?.emitStatus('closed');
+
+    jest.advanceTimersByTime(99);
+    await flushPromises();
+    expect(harness.transports).toHaveLength(3);
+
+    jest.advanceTimersByTime(1);
+    await flushPromises();
+    expect(harness.transports[3]?.connect).toHaveBeenCalled();
+  });
+
   it('cleans up reconnect timers and transport when the app backgrounds or network goes offline', async () => {
     const harness = createHarness();
     const statuses: string[] = [];

@@ -18,6 +18,7 @@ class FakeWebSocket {
   onmessage: ((event: WebSocketMessageEvent) => void) | null = null;
   onopen: (() => void) | null = null;
   sent: unknown[] = [];
+  throwOnSend = false;
 
   addEventListener = jest.fn();
   close = jest.fn();
@@ -25,6 +26,10 @@ class FakeWebSocket {
   removeEventListener = jest.fn();
 
   send(data: unknown): void {
+    if (this.throwOnSend) {
+      throw new Error('send failed');
+    }
+
     this.sent.push(data);
   }
 }
@@ -114,5 +119,32 @@ describe('RealtimeTransport', () => {
     }).toThrow('consumer failed');
     expect(secondListener).not.toHaveBeenCalled();
     expect(errors).toEqual([]);
+  });
+
+  it('returns false and emits send_failed when serialization fails', () => {
+    const {sockets, transport} = createTransport();
+    const errors: unknown[] = [];
+
+    transport.subscribeErrors(error => errors.push(error));
+    transport.connect();
+    sockets[0]?.onopen?.();
+
+    expect(transport.sendJson({value: BigInt(1)})).toBe(false);
+    expect(errors).toEqual([{type: 'send_failed'}]);
+  });
+
+  it('returns false and emits send_failed when socket send throws', () => {
+    const {sockets, transport} = createTransport();
+    const errors: unknown[] = [];
+
+    transport.subscribeErrors(error => errors.push(error));
+    transport.connect();
+    sockets[0]?.onopen?.();
+    if (sockets[0]) {
+      sockets[0].throwOnSend = true;
+    }
+
+    expect(transport.sendJson({content: 'hello'})).toBe(false);
+    expect(errors).toEqual([{type: 'send_failed'}]);
   });
 });

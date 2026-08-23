@@ -115,12 +115,13 @@ export class RealtimeConnection {
     const startGeneration = this.startGeneration;
     this.appIsActive = this.appState.currentState === 'active';
     this.networkIsReachable = true;
+    this.reconnectAttempt = 0;
     const initialNetworkStateSequence = this.networkStateSequence;
     this.appStateSubscription = this.appState.addEventListener('change', state => {
       this.appIsActive = state === 'active';
 
       if (this.appIsActive) {
-        this.scheduleReconnect(0);
+        this.scheduleReconnect(0, {replaceExisting: true});
       } else {
         this.clearReconnectTimer();
         this.closeTransport();
@@ -138,7 +139,8 @@ export class RealtimeConnection {
         this.clearReconnectTimer();
         this.setStatus('closed');
       } else {
-        this.scheduleReconnect(0);
+        this.reconnectAttempt = 0;
+        this.scheduleReconnect(0, {replaceExisting: true});
       }
     });
 
@@ -153,7 +155,7 @@ export class RealtimeConnection {
       },
       () => {
         if (this.isCurrentStart(startGeneration)) {
-          this.scheduleReconnect(0);
+          this.scheduleReconnect(0, {replaceExisting: true});
         }
       },
     );
@@ -296,7 +298,7 @@ export class RealtimeConnection {
     this.networkIsReachable = this.isReachable(state);
 
     if (this.networkIsReachable) {
-      this.scheduleReconnect(0);
+      this.scheduleReconnect(0, {replaceExisting: true});
       return;
     }
 
@@ -305,8 +307,20 @@ export class RealtimeConnection {
     this.setStatus('offline');
   }
 
-  private scheduleReconnect(delayMs?: number): void {
-    if (!this.canConnect() || this.reconnectTimer !== null) {
+  private scheduleReconnect(delayMs?: number, options: {replaceExisting?: boolean} = {}): void {
+    if (!this.canConnect()) {
+      return;
+    }
+
+    if (this.reconnectTimer !== null) {
+      if (!options.replaceExisting) {
+        return;
+      }
+
+      this.clearReconnectTimer();
+    }
+
+    if (!this.canConnect()) {
       return;
     }
 

@@ -95,8 +95,13 @@ export class RealtimeTransport {
       return false;
     }
 
-    this.socket.send(JSON.stringify(payload));
-    return true;
+    try {
+      this.socket.send(JSON.stringify(payload));
+      return true;
+    } catch {
+      this.emitError({type: 'send_failed'});
+      return false;
+    }
   }
 
   subscribe(listener: Listener<RealtimeEvent>): () => void {
