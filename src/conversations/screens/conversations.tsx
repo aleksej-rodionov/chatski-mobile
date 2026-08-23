@@ -97,7 +97,7 @@ export function ConversationsScreen() {
               autoCorrect={false}
               onChangeText={value => {
                 setSearch(value);
-                createDirect.reset();
+                if (createDirect.isError) createDirect.reset();
               }}
               placeholder="Username or exact email"
               style={styles.input}

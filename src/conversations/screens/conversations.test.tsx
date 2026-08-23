@@ -1,5 +1,5 @@
 import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
-import {fireEvent, render, screen, waitFor} from '@testing-library/react-native';
+import {act, fireEvent, render, screen, waitFor} from '@testing-library/react-native';
 import type {PropsWithChildren} from 'react';
 
 import type {Conversation} from '@/domain';
@@ -118,5 +118,31 @@ describe('<ConversationsScreen />', () => {
 
     expect(await screen.findByText('Could not create the conversation.')).toBeOnTheScreen();
     expect(screen.getByRole('button', {name: '@alice Start'})).toBeEnabled();
+  });
+
+  it('keeps creation locked when search changes during an in-flight request', async () => {
+    mockInitialData();
+    jest.spyOn(usersApi, 'search').mockResolvedValue({users: [alice]});
+    let resolveCreation: ((value: {conversation: Conversation}) => void) | undefined;
+    const createDirect = jest.spyOn(conversationsApi, 'createDirect').mockImplementation(
+      () =>
+        new Promise(resolve => {
+          resolveCreation = resolve;
+        }),
+    );
+    await render(<ConversationsScreen />, {wrapper});
+
+    await fireEvent.changeText(screen.getByLabelText('Find a person'), 'alice');
+    await fireEvent.press(await screen.findByRole('button', {name: '@alice Start'}));
+    await fireEvent.changeText(screen.getByLabelText('Find a person'), 'alice_');
+
+    const pendingResult = await screen.findByRole('button', {name: '@alice'});
+    expect(pendingResult).toBeDisabled();
+    await fireEvent.press(pendingResult);
+    expect(createDirect).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveCreation?.({conversation});
+    });
   });
 });
