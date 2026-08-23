@@ -116,13 +116,17 @@ export class RealtimeTransport {
   }
 
   private handleMessage(data: unknown): void {
+    let event: RealtimeEvent;
+
     try {
       const rawEvent = typeof data === 'string' ? JSON.parse(data) : data;
-      const event = realtimeEventSchema.parse(rawEvent);
-      this.eventListeners.forEach(listener => listener(event));
+      event = realtimeEventSchema.parse(rawEvent);
     } catch (error) {
       this.emitError({cause: error, type: 'invalid_event'});
+      return;
     }
+
+    this.eventListeners.forEach(listener => listener(event));
   }
 
   private emitError(error: RealtimeTransportError): void {

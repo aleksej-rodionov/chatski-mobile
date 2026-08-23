@@ -210,7 +210,16 @@ export class RealtimeConnection {
     transport.subscribe(event => this.eventListeners.forEach(listener => listener(event)));
     transport.subscribeErrors(error => this.errorListeners.forEach(listener => listener(error)));
     transport.subscribeStatus(status => this.handleTransportStatus(transport, status));
-    transport.connect();
+
+    try {
+      transport.connect();
+    } catch (error) {
+      if (this.transport === transport) {
+        this.transport = null;
+      }
+      transport.close();
+      throw error;
+    }
   }
 
   private canConnect(): boolean {
