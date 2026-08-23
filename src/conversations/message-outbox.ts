@@ -102,6 +102,7 @@ export class MessageOutbox {
 
     this.started = true;
     this.lifecycleGeneration += 1;
+    const lifecycleGeneration = this.lifecycleGeneration;
     this.queryClient = queryClient ?? null;
     this.unsubscribeCallbacks.push(
       this.realtime.subscribe(event => void this.handleRealtimeEvent(event)),
@@ -110,7 +111,7 @@ export class MessageOutbox {
         if (status === 'open') {
           void this.drain();
         } else {
-          void this.requeueSendingMessages();
+          void this.requeueSendingMessages(lifecycleGeneration);
         }
       }),
     );
@@ -207,8 +208,21 @@ export class MessageOutbox {
         updatedAt: now,
       };
 
-      this.messages = [...this.messages, outgoingMessage];
-      await this.persist();
+      const previousMessages = this.messages;
+      const nextMessages = [...previousMessages, outgoingMessage];
+      this.messages = nextMessages;
+      try {
+        await this.persist();
+      } catch (error) {
+        if (
+          this.isCurrentLifecycle(lifecycleGeneration) &&
+          this.ownerId === ownerId &&
+          this.messages === nextMessages
+        ) {
+          this.messages = previousMessages;
+        }
+        throw error;
+      }
       this.emit();
 
       return outgoingMessage;
@@ -303,7 +317,8 @@ export class MessageOutbox {
       clientMessageId: message.clientMessageId,
       content: message.content,
       conversationId: message.conversationId,
-      type: 'message.create',
+      requestId: message.clientMessageId,
+      type: 'message.send',
     });
   }
 
@@ -343,14 +358,23 @@ export class MessageOutbox {
     if (event.type === 'message.ack') {
       const ownerId = this.ownerId;
 
-      if (ownerId === null || !this.hasMessage(event.clientMessageId, ownerId)) {
+      if (ownerId === null || !this.hasMessage(event.message.clientMessageId, ownerId)) {
         return;
       }
 
-      await this.removeMessage(event.clientMessageId);
-      await this.queryClient?.invalidateQueries({
-        queryKey: messageHistoryQueryKey(event.conversationId),
-      });
+      await this.confirmMessage(event.message, ownerId);
+      return;
+    }
+
+    if (event.type === 'error' && event.requestId !== undefined) {
+      const ownerId = this.ownerId;
+      const message = this.messages.find(
+        item => item.clientMessageId === event.requestId && item.ownerId === ownerId,
+      );
+
+      if (message !== undefined) {
+        await this.sendRest(message);
+      }
     }
   }
 
@@ -425,8 +449,12 @@ export class MessageOutbox {
     });
   }
 
-  private async requeueSendingMessages(): Promise<void> {
+  private async requeueSendingMessages(lifecycleGeneration: number): Promise<void> {
     await this.runMutation(async () => {
+      if (!this.isCurrentLifecycle(lifecycleGeneration)) {
+        return;
+      }
+
       if (!this.messages.some(message => message.status === 'sending')) {
         return;
       }
@@ -462,9 +490,23 @@ export class MessageOutbox {
       return;
     }
 
+    const previousOwnerId = this.ownerId;
+    const previousMessages = this.messages;
     this.ownerId = ownerId;
     this.messages = messages;
-    await this.persist();
+    try {
+      await this.persist();
+    } catch (error) {
+      if (
+        this.isCurrentLifecycle(lifecycleGeneration) &&
+        this.ownerId === ownerId &&
+        this.messages === messages
+      ) {
+        this.ownerId = previousOwnerId;
+        this.messages = previousMessages;
+      }
+      throw error;
+    }
     this.emit();
   }
 

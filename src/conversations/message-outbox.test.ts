@@ -154,7 +154,8 @@ describe('MessageOutbox', () => {
       clientMessageId,
       content: 'Hello',
       conversationId,
-      type: 'message.create',
+      requestId: clientMessageId,
+      type: 'message.send',
     });
     expect(harness.api.sendMessage).not.toHaveBeenCalled();
     expect(harness.outbox.snapshot()).toMatchObject([{status: 'sending'}]);
@@ -163,6 +164,65 @@ describe('MessageOutbox', () => {
     await flushPromises();
 
     expect(harness.outbox.snapshot()).toEqual([]);
+  });
+
+  it('reconciles a deduplicated realtime acknowledgement', async () => {
+    const harness = createHarness({initialStatus: 'open'});
+
+    await harness.outbox.start();
+    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
+    await flushPromises();
+
+    await harness.emitEvent({
+      deduplicated: true,
+      message: createMessage(),
+      requestId: clientMessageId,
+      type: 'message.ack',
+    });
+    await flushPromises();
+
+    expect(harness.outbox.snapshot()).toEqual([]);
+  });
+
+  it('falls back to REST when realtime reports a correlated error', async () => {
+    const harness = createHarness({initialStatus: 'open'});
+
+    await harness.outbox.start();
+    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
+    await flushPromises();
+
+    await harness.emitEvent({
+      error: {code: 'INTERNAL_SERVER_ERROR', message: 'An unexpected error occurred'},
+      requestId: clientMessageId,
+      type: 'error',
+    });
+    await flushPromises();
+
+    expect(harness.api.sendMessage).toHaveBeenCalledWith({
+      clientMessageId,
+      content: 'Hello',
+      conversationId,
+    });
+    expect(harness.outbox.snapshot()).toEqual([]);
+  });
+
+  it('rolls back an enqueue when durable persistence fails', async () => {
+    const harness = createHarness({initialStatus: 'open'});
+
+    await harness.outbox.start();
+    await harness.outbox.setOwner(ownerId);
+    harness.storage.save.mockRejectedValueOnce(new Error('storage unavailable'));
+
+    await expect(
+      harness.outbox.enqueue({content: 'First', conversationId, ownerId}),
+    ).rejects.toThrow('storage unavailable');
+    expect(harness.outbox.snapshot()).toEqual([]);
+
+    await harness.outbox.enqueue({content: 'Second', conversationId, ownerId});
+    await flushPromises();
+
+    expect(harness.outbox.snapshot()).toMatchObject([{content: 'Second', status: 'sending'}]);
+    expect(harness.realtime.sendJson).toHaveBeenCalledTimes(1);
   });
 
   it('resets in-flight durable messages to queued on startup and retries with the same id', async () => {
@@ -212,6 +272,7 @@ describe('MessageOutbox', () => {
         pages: [{messages: [expect.objectContaining({clientMessageId})]}],
       }),
     );
+    queryClient.clear();
   });
 
   it('keeps persisted messages scoped to the active owner', async () => {
@@ -320,6 +381,21 @@ describe('MessageOutbox', () => {
     expect(harness.api.sendMessage).not.toHaveBeenCalled();
   });
 
+  it('rolls back failed hydration so the same owner can retry', async () => {
+    const storedMessage = createOutgoingMessage({status: 'failed'});
+    const harness = createHarness({initialStatus: 'closed', storageMessages: [storedMessage]});
+    harness.storage.save.mockRejectedValueOnce(new Error('storage unavailable'));
+
+    await harness.outbox.start();
+    await expect(harness.outbox.setOwner(ownerId)).rejects.toThrow('storage unavailable');
+    expect(harness.outbox.snapshot()).toEqual([]);
+
+    await harness.outbox.setOwner(ownerId);
+
+    expect(harness.storage.load).toHaveBeenCalledTimes(2);
+    expect(harness.outbox.snapshot()).toEqual([storedMessage]);
+  });
+
   it('discards a pending hydration after restart creates a new lifecycle', async () => {
     const load = createDeferred<OutgoingMessage[]>();
     const harness = createHarness({initialStatus: 'closed'});
@@ -363,5 +439,36 @@ describe('MessageOutbox', () => {
     await flushPromises();
 
     expect(harness.outbox.snapshot()).toEqual([freshMessage]);
+  });
+
+  it('discards a queued status mutation after restart', async () => {
+    const pendingSave = createDeferred<void>();
+    const freshMessage = createOutgoingMessage({
+      clientMessageId: secondClientMessageId,
+      content: 'Fresh',
+      status: 'sending',
+    });
+    const harness = createHarness({initialStatus: 'open'});
+
+    await harness.outbox.start();
+    await harness.outbox.setOwner(ownerId);
+    harness.storage.save.mockImplementationOnce(() => pendingSave.promise);
+
+    const enqueuePromise = harness.outbox.enqueue({content: 'Old', conversationId, ownerId});
+    await waitFor(() => expect(harness.storage.save).toHaveBeenCalledTimes(2));
+    harness.emitStatus('closed');
+    harness.outbox.stop();
+
+    harness.storage.load.mockResolvedValueOnce([freshMessage]);
+    await harness.outbox.start();
+    await harness.outbox.setOwner(ownerId);
+    const freshSnapshot = harness.outbox.snapshot();
+    expect(freshSnapshot).toMatchObject([{content: 'Fresh', status: 'sending'}]);
+
+    pendingSave.resolve();
+    await enqueuePromise;
+    await flushPromises();
+
+    expect(harness.outbox.snapshot()).toEqual(freshSnapshot);
   });
 });

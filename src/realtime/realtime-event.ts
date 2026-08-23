@@ -7,15 +7,22 @@ const messageCreatedEventSchema = z.object({
 });
 
 const messageAckEventSchema = z.object({
-  clientMessageId: z.uuid(),
-  conversationId: z.uuid(),
-  messageId: z.uuid(),
+  deduplicated: z.literal(true),
+  message: messageSchema,
+  requestId: z.string().optional(),
   type: z.literal('message.ack'),
+});
+
+const errorEventSchema = z.object({
+  error: z.object({code: z.string(), message: z.string()}),
+  requestId: z.string().optional(),
+  type: z.literal('error'),
 });
 
 export const realtimeEventSchema = z.discriminatedUnion('type', [
   messageCreatedEventSchema,
   messageAckEventSchema,
+  errorEventSchema,
 ]);
 
 export type RealtimeEventDto = z.input<typeof realtimeEventSchema>;
