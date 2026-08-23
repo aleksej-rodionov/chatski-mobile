@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {dateSchema, uuidSchema} from '@/domain/shared';
 import {z} from 'zod';
 
-const OUTBOX_STORAGE_KEY = 'chatski:message-outbox:v1';
+const OUTBOX_STORAGE_KEY_PREFIX = 'chatski:message-outbox:v1';
 
 const storedOutgoingMessageSchema = z.object({
   attemptCount: z.number().int().nonnegative(),
@@ -11,6 +11,7 @@ const storedOutgoingMessageSchema = z.object({
   conversationId: uuidSchema,
   createdAt: dateSchema,
   lastError: z.string().optional(),
+  ownerId: uuidSchema,
   status: z.enum(['queued', 'sending', 'failed']),
   updatedAt: dateSchema,
 });
@@ -38,8 +39,9 @@ function serializeMessage(message: OutgoingMessage) {
 export class MessageOutboxStorage {
   constructor(private readonly storage: KeyValueStorage = AsyncStorage) {}
 
-  async load(): Promise<OutgoingMessage[]> {
-    const raw = await this.storage.getItem(OUTBOX_STORAGE_KEY);
+  async load(ownerId: string): Promise<OutgoingMessage[]> {
+    const key = this.storageKey(ownerId);
+    const raw = await this.storage.getItem(key);
 
     if (raw === null) {
       return [];
@@ -48,20 +50,26 @@ export class MessageOutboxStorage {
     try {
       return storedOutgoingMessagesSchema.parse(JSON.parse(raw));
     } catch {
-      await this.storage.removeItem(OUTBOX_STORAGE_KEY);
+      await this.storage.removeItem(key);
       return [];
     }
   }
 
-  async save(messages: OutgoingMessage[]): Promise<void> {
+  async save(ownerId: string, messages: OutgoingMessage[]): Promise<void> {
+    const key = this.storageKey(ownerId);
+
     if (messages.length === 0) {
-      await this.storage.removeItem(OUTBOX_STORAGE_KEY);
+      await this.storage.removeItem(key);
       return;
     }
 
     await this.storage.setItem(
-      OUTBOX_STORAGE_KEY,
+      key,
       JSON.stringify(messages.map(message => serializeMessage(message))),
     );
+  }
+
+  private storageKey(ownerId: string): string {
+    return `${OUTBOX_STORAGE_KEY_PREFIX}:${ownerId}`;
   }
 }

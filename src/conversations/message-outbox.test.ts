@@ -1,4 +1,5 @@
 import {QueryClient} from '@tanstack/react-query';
+import {waitFor} from '@testing-library/react-native';
 
 import type {Message} from '@/domain';
 import type {RealtimeConnectionStatus, RealtimeEvent} from '@/realtime';
@@ -9,11 +10,16 @@ import type {OutgoingMessage} from './message-outbox-storage';
 
 const conversationId = '9160fc10-55dc-4e55-a6f9-dbd1cf1673d7';
 const clientMessageId = '066fd745-b52c-4220-a496-7851cbdf5043';
+const secondClientMessageId = '4de954c6-dff4-47fb-b64b-b6f1e4ce08e0';
 const sender = {id: '45b87159-58fb-420c-87e1-8343f702c9dc', username: 'alice'};
+const ownerId = sender.id;
 
 class FakeStorage {
   messages: OutgoingMessage[];
-  save = jest.fn(async (messages: OutgoingMessage[]) => {
+  loadOwnerIds: string[] = [];
+  saveOwnerIds: string[] = [];
+  save = jest.fn(async (savedOwnerId: string, messages: OutgoingMessage[]) => {
+    this.saveOwnerIds.push(savedOwnerId);
     this.messages = messages;
   });
 
@@ -21,7 +27,21 @@ class FakeStorage {
     this.messages = messages;
   }
 
-  load = jest.fn(async () => this.messages);
+  load = jest.fn(async (loadedOwnerId: string) => {
+    this.loadOwnerIds.push(loadedOwnerId);
+    return this.messages;
+  });
+}
+
+function createDeferred<T>() {
+  let reject!: (reason?: unknown) => void;
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((promiseResolve, promiseReject) => {
+    resolve = promiseResolve;
+    reject = promiseReject;
+  });
+
+  return {promise, reject, resolve};
 }
 
 function createMessage(overrides: Partial<Message> = {}): Message {
@@ -46,6 +66,7 @@ function createOutgoingMessage(overrides: Partial<OutgoingMessage> = {}): Outgoi
     content: 'Hello',
     conversationId,
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    ownerId,
     status: 'queued',
     updatedAt: new Date('2026-01-01T00:00:00.000Z'),
     ...overrides,
@@ -75,9 +96,12 @@ function createHarness({
     }),
   };
   const storage = new FakeStorage(storageMessages);
+  const clientMessageIds = [clientMessageId, secondClientMessageId];
+  let clientMessageIdIndex = 0;
   const outbox = new MessageOutbox({
     api,
-    createClientMessageId: () => clientMessageId,
+    createClientMessageId: () =>
+      clientMessageIds[clientMessageIdIndex++] ?? '323f3485-2788-4e3f-84c3-113b16405f6f',
     now: () => new Date('2026-01-01T00:00:00.000Z'),
     realtime,
     storage,
@@ -106,7 +130,7 @@ describe('MessageOutbox', () => {
 
     harness.outbox.subscribe(messages => updates.push(messages));
     await harness.outbox.start();
-    await harness.outbox.enqueue({content: 'Hello', conversationId});
+    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
     await flushPromises();
 
     expect(harness.realtime.sendJson).not.toHaveBeenCalled();
@@ -123,7 +147,7 @@ describe('MessageOutbox', () => {
     const harness = createHarness({initialStatus: 'open'});
 
     await harness.outbox.start();
-    await harness.outbox.enqueue({content: 'Hello', conversationId});
+    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
     await flushPromises();
 
     expect(harness.realtime.sendJson).toHaveBeenCalledWith({
@@ -148,6 +172,7 @@ describe('MessageOutbox', () => {
     });
 
     await harness.outbox.start();
+    await harness.outbox.setOwner(ownerId);
     await flushPromises();
 
     expect(harness.api.sendMessage).toHaveBeenCalledWith({
@@ -162,7 +187,7 @@ describe('MessageOutbox', () => {
     harness.api.sendMessage.mockRejectedValueOnce(new Error('validation failed'));
 
     await harness.outbox.start();
-    await harness.outbox.enqueue({content: 'Hello', conversationId});
+    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
     await flushPromises();
 
     expect(harness.outbox.snapshot()).toMatchObject([
@@ -179,11 +204,102 @@ describe('MessageOutbox', () => {
     });
 
     await harness.outbox.start({queryClient});
-    await harness.outbox.enqueue({content: 'Hello', conversationId});
+    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
     await flushPromises();
 
-    expect(queryClient.getQueryData(messageHistoryQueryKey(conversationId))).toMatchObject({
-      pages: [{messages: [expect.objectContaining({clientMessageId})]}],
+    await waitFor(() =>
+      expect(queryClient.getQueryData(messageHistoryQueryKey(conversationId))).toMatchObject({
+        pages: [{messages: [expect.objectContaining({clientMessageId})]}],
+      }),
+    );
+  });
+
+  it('keeps persisted messages scoped to the active owner', async () => {
+    const harness = createHarness({initialStatus: 'closed'});
+
+    await harness.outbox.start();
+    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
+    await flushPromises();
+
+    expect(harness.storage.loadOwnerIds).toEqual([ownerId]);
+    expect(harness.storage.saveOwnerIds).toContain(ownerId);
+  });
+
+  it('requeues unconfirmed realtime sends when the connection closes', async () => {
+    const harness = createHarness({initialStatus: 'open'});
+
+    await harness.outbox.start();
+    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
+    await flushPromises();
+
+    expect(harness.outbox.snapshot()).toMatchObject([{status: 'sending'}]);
+
+    harness.emitStatus('closed');
+    await flushPromises();
+
+    expect(harness.outbox.snapshot()).toMatchObject([{status: 'queued'}]);
+
+    harness.emitStatus('open');
+    await flushPromises();
+
+    expect(harness.realtime.sendJson).toHaveBeenCalledTimes(2);
+  });
+
+  it('runs another drain when a message is enqueued during an active REST fallback', async () => {
+    const firstRestSend = createDeferred<{message: Message}>();
+    const harness = createHarness({initialStatus: 'closed'});
+    harness.api.sendMessage.mockReturnValueOnce(firstRestSend.promise);
+
+    await harness.outbox.start();
+    await harness.outbox.enqueue({content: 'First', conversationId, ownerId});
+    const secondMessagePromise = harness.outbox.enqueue({
+      content: 'Second',
+      conversationId,
+      ownerId,
     });
+
+    await flushPromises();
+    expect(harness.api.sendMessage).toHaveBeenCalledTimes(1);
+
+    firstRestSend.resolve({message: createMessage({content: 'First'})});
+    await secondMessagePromise;
+    await flushPromises();
+
+    await waitFor(() => expect(harness.api.sendMessage).toHaveBeenCalledTimes(2));
+    expect(harness.api.sendMessage).toHaveBeenLastCalledWith({
+      clientMessageId: secondClientMessageId,
+      content: 'Second',
+      conversationId,
+    });
+  });
+
+  it('serializes enqueue behind initial owner hydration', async () => {
+    const storedMessage = createOutgoingMessage({
+      clientMessageId: secondClientMessageId,
+      content: 'Stored',
+    });
+    const load = createDeferred<OutgoingMessage[]>();
+    const restSend = createDeferred<{message: Message}>();
+    const harness = createHarness({initialStatus: 'closed'});
+    harness.storage.load.mockReturnValueOnce(load.promise);
+    harness.api.sendMessage.mockReturnValueOnce(restSend.promise);
+
+    await harness.outbox.start();
+    const setOwnerPromise = harness.outbox.setOwner(ownerId);
+    const enqueuePromise = harness.outbox.enqueue({content: 'New', conversationId, ownerId});
+
+    load.resolve([storedMessage]);
+    await setOwnerPromise;
+    await enqueuePromise;
+    await flushPromises();
+
+    await waitFor(() =>
+      expect(harness.storage.messages).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({content: 'Stored'}),
+          expect.objectContaining({content: 'New'}),
+        ]),
+      ),
+    );
   });
 });

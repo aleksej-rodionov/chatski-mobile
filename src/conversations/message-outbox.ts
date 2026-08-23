@@ -26,8 +26,8 @@ type ConversationsApi = {
 };
 
 type OutboxStorage = {
-  load(): Promise<OutgoingMessage[]>;
-  save(messages: OutgoingMessage[]): Promise<void>;
+  load(ownerId: string): Promise<OutgoingMessage[]>;
+  save(ownerId: string, messages: OutgoingMessage[]): Promise<void>;
 };
 
 type MessageOutboxOptions = {
@@ -64,8 +64,11 @@ function retryableRestError(error: unknown) {
 export class MessageOutbox {
   private readonly listeners = new Set<Listener>();
   private readonly unsubscribeCallbacks: Unsubscribe[] = [];
+  private drainRequested = false;
   private drainPromise: Promise<void> | null = null;
   private messages: OutgoingMessage[] = [];
+  private mutationPromise: Promise<void> = Promise.resolve();
+  private ownerId: string | null = null;
   private queryClient: QueryClient | null = null;
   private realtimeStatus: RealtimeConnectionStatus = 'closed';
   private started = false;
@@ -98,17 +101,14 @@ export class MessageOutbox {
 
     this.started = true;
     this.queryClient = queryClient ?? null;
-    this.messages = (await this.storage.load()).map(message =>
-      message.status === 'sending' ? {...message, status: 'queued'} : message,
-    );
-    await this.persist();
-    this.emit();
     this.unsubscribeCallbacks.push(
       this.realtime.subscribe(event => void this.handleRealtimeEvent(event)),
       this.realtime.subscribeStatus(status => {
         this.realtimeStatus = status;
         if (status === 'open') {
           void this.drain();
+        } else {
+          void this.requeueSendingMessages();
         }
       }),
     );
@@ -121,8 +121,11 @@ export class MessageOutbox {
     }
 
     this.started = false;
+    this.ownerId = null;
+    this.messages = [];
     this.queryClient = null;
     this.unsubscribeCallbacks.splice(0).forEach(unsubscribe => unsubscribe());
+    this.emit();
   }
 
   subscribe(listener: Listener): Unsubscribe {
@@ -136,27 +139,57 @@ export class MessageOutbox {
     return this.messages;
   }
 
+  async setOwner(ownerId: string | null): Promise<void> {
+    await this.runMutation(async () => {
+      if (this.ownerId === ownerId) {
+        return;
+      }
+
+      if (ownerId === null) {
+        this.ownerId = null;
+        this.messages = [];
+        this.emit();
+        return;
+      }
+
+      await this.hydrateOwner(ownerId);
+    });
+
+    void this.drain();
+  }
+
   async enqueue({
     content,
     conversationId,
+    ownerId,
   }: {
     content: string;
     conversationId: string;
+    ownerId: string;
   }): Promise<OutgoingMessage> {
-    const now = this.now();
-    const message: OutgoingMessage = {
-      attemptCount: 0,
-      clientMessageId: this.createClientMessageId(),
-      content,
-      conversationId,
-      createdAt: now,
-      status: 'queued',
-      updatedAt: now,
-    };
+    const message = await this.runMutation(async () => {
+      if (this.ownerId !== ownerId) {
+        await this.hydrateOwner(ownerId);
+      }
 
-    this.messages = [...this.messages, message];
-    await this.persist();
-    this.emit();
+      const now = this.now();
+      const outgoingMessage: OutgoingMessage = {
+        attemptCount: 0,
+        clientMessageId: this.createClientMessageId(),
+        content,
+        conversationId,
+        createdAt: now,
+        ownerId,
+        status: 'queued',
+        updatedAt: now,
+      };
+
+      this.messages = [...this.messages, outgoingMessage];
+      await this.persist();
+      this.emit();
+
+      return outgoingMessage;
+    });
     void this.drain();
 
     return message;
@@ -169,11 +202,21 @@ export class MessageOutbox {
 
   private async drain(): Promise<void> {
     if (this.drainPromise !== null) {
+      this.drainRequested = true;
       return this.drainPromise;
     }
 
-    this.drainPromise = this.drainOnce().finally(() => {
+    this.drainPromise = (async () => {
+      do {
+        this.drainRequested = false;
+        await this.drainOnce();
+      } while (this.started && this.drainRequested);
+    })().finally(() => {
       this.drainPromise = null;
+
+      if (this.started && this.drainRequested) {
+        void this.drain();
+      }
     });
 
     return this.drainPromise;
@@ -277,37 +320,80 @@ export class MessageOutbox {
     clientMessageId: string,
     patch: Partial<Pick<OutgoingMessage, 'attemptCount' | 'lastError' | 'status'>>,
   ): Promise<void> {
-    const updatedAt = this.now();
+    await this.runMutation(async () => {
+      const updatedAt = this.now();
 
-    this.messages = this.messages.map(message =>
-      message.clientMessageId === clientMessageId
-        ? {
-            ...message,
-            ...patch,
-            updatedAt,
-          }
-        : message,
-    );
-    await this.persist();
-    this.emit();
+      this.messages = this.messages.map(message =>
+        message.clientMessageId === clientMessageId
+          ? {
+              ...message,
+              ...patch,
+              updatedAt,
+            }
+          : message,
+      );
+      await this.persist();
+      this.emit();
+    });
   }
 
   private async removeMessage(clientMessageId: string): Promise<void> {
-    const nextMessages = this.messages.filter(
-      message => message.clientMessageId !== clientMessageId,
-    );
+    await this.runMutation(async () => {
+      const nextMessages = this.messages.filter(
+        message => message.clientMessageId !== clientMessageId,
+      );
 
-    if (nextMessages.length === this.messages.length) {
+      if (nextMessages.length === this.messages.length) {
+        return;
+      }
+
+      this.messages = nextMessages;
+      await this.persist();
+      this.emit();
+    });
+  }
+
+  private async requeueSendingMessages(): Promise<void> {
+    await this.runMutation(async () => {
+      if (!this.messages.some(message => message.status === 'sending')) {
+        return;
+      }
+
+      this.messages = this.messages.map(message =>
+        message.status === 'sending'
+          ? {...message, status: 'queued', updatedAt: this.now()}
+          : message,
+      );
+      await this.persist();
+      this.emit();
+    });
+  }
+
+  private async persist(): Promise<void> {
+    if (this.ownerId === null) {
       return;
     }
 
-    this.messages = nextMessages;
+    await this.storage.save(this.ownerId, this.messages);
+  }
+
+  private async hydrateOwner(ownerId: string): Promise<void> {
+    this.ownerId = ownerId;
+    this.messages = (await this.storage.load(ownerId)).map(message =>
+      message.status === 'sending' ? {...message, status: 'queued'} : message,
+    );
     await this.persist();
     this.emit();
   }
 
-  private async persist(): Promise<void> {
-    await this.storage.save(this.messages);
+  private async runMutation<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.mutationPromise.then(operation, operation);
+    this.mutationPromise = result.then(
+      () => undefined,
+      () => undefined,
+    );
+
+    return result;
   }
 
   private emit(): void {

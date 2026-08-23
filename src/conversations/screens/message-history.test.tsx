@@ -194,6 +194,7 @@ describe('<MessageHistoryScreen />', () => {
           conversationId,
           createdAt: new Date('2026-01-01T00:00:00.000Z'),
           lastError: 'validation failed',
+          ownerId: sender.id,
           status: 'failed',
           updatedAt: new Date('2026-01-01T00:00:00.000Z'),
         },

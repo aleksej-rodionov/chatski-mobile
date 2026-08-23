@@ -52,11 +52,12 @@ function sortVisibleMessages(messages: VisibleMessage[]) {
 
 export function MessageHistoryScreen({conversationId}: {conversationId: string}) {
   const [draft, setDraft] = useState('');
-  const outbox = useConversationOutbox(conversationId);
   const profile = useQuery({
     queryKey: ['users', 'me'],
     queryFn: ({signal}) => usersApi.getCurrent(signal),
   });
+  const currentUser = profile.data?.user;
+  const outbox = useConversationOutbox(conversationId, currentUser?.id);
   const history = useInfiniteQuery<
     MessagesPage,
     Error,
@@ -88,7 +89,7 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
       kind: 'confirmed',
       message,
     })),
-    ...(profile.data?.user
+    ...(currentUser
       ? outbox.messages
           .filter(message => !confirmedClientMessageIds.has(message.clientMessageId))
           .map((message): VisibleMessage => ({
@@ -96,12 +97,12 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
             id: `outbox-${message.clientMessageId}`,
             item: message,
             kind: 'outbox',
-            sender: profile.data.user,
+            sender: currentUser,
           }))
       : []),
   ]);
   const normalizedDraft = draft.trim();
-  const canSend = normalizedDraft.length > 0;
+  const canSend = normalizedDraft.length > 0 && currentUser !== undefined;
 
   async function sendDraft() {
     if (!canSend) {

@@ -1,6 +1,7 @@
 import {MessageOutboxStorage, type OutgoingMessage} from './message-outbox-storage';
 
-const storageKey = 'chatski:message-outbox:v1';
+const ownerId = '45b87159-58fb-420c-87e1-8343f702c9dc';
+const storageKey = `chatski:message-outbox:v1:${ownerId}`;
 
 function createStorage(initialValue: string | null = null) {
   let value = initialValue;
@@ -23,6 +24,7 @@ function createMessage(overrides: Partial<OutgoingMessage> = {}): OutgoingMessag
     content: 'Hello',
     conversationId: '9160fc10-55dc-4e55-a6f9-dbd1cf1673d7',
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    ownerId,
     status: 'queued',
     updatedAt: new Date('2026-01-01T00:00:00.000Z'),
     ...overrides,
@@ -35,7 +37,7 @@ describe('MessageOutboxStorage', () => {
     const storage = new MessageOutboxStorage(keyValueStorage);
     const message = createMessage();
 
-    await storage.save([message]);
+    await storage.save(ownerId, [message]);
 
     expect(keyValueStorage.setItem).toHaveBeenCalledWith(
       storageKey,
@@ -51,7 +53,7 @@ describe('MessageOutboxStorage', () => {
     const serializedMessages = keyValueStorage.setItem.mock.calls[0]?.[1] ?? null;
 
     await expect(
-      new MessageOutboxStorage(createStorage(serializedMessages)).load(),
+      new MessageOutboxStorage(createStorage(serializedMessages)).load(ownerId),
     ).resolves.toEqual([message]);
   });
 
@@ -59,7 +61,7 @@ describe('MessageOutboxStorage', () => {
     const keyValueStorage = createStorage('{"broken":true}');
     const storage = new MessageOutboxStorage(keyValueStorage);
 
-    await expect(storage.load()).resolves.toEqual([]);
+    await expect(storage.load(ownerId)).resolves.toEqual([]);
     expect(keyValueStorage.removeItem).toHaveBeenCalledWith(storageKey);
   });
 
@@ -67,7 +69,7 @@ describe('MessageOutboxStorage', () => {
     const keyValueStorage = createStorage();
     const storage = new MessageOutboxStorage(keyValueStorage);
 
-    await storage.save([]);
+    await storage.save(ownerId, []);
 
     expect(keyValueStorage.removeItem).toHaveBeenCalledWith(storageKey);
   });
