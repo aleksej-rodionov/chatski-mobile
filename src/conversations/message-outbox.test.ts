@@ -1,0 +1,189 @@
+import {QueryClient} from '@tanstack/react-query';
+
+import type {Message} from '@/domain';
+import type {RealtimeConnectionStatus, RealtimeEvent} from '@/realtime';
+
+import {MessageOutbox} from './message-outbox';
+import {messageHistoryQueryKey} from './message-history-query';
+import type {OutgoingMessage} from './message-outbox-storage';
+
+const conversationId = '9160fc10-55dc-4e55-a6f9-dbd1cf1673d7';
+const clientMessageId = '066fd745-b52c-4220-a496-7851cbdf5043';
+const sender = {id: '45b87159-58fb-420c-87e1-8343f702c9dc', username: 'alice'};
+
+class FakeStorage {
+  messages: OutgoingMessage[];
+  save = jest.fn(async (messages: OutgoingMessage[]) => {
+    this.messages = messages;
+  });
+
+  constructor(messages: OutgoingMessage[] = []) {
+    this.messages = messages;
+  }
+
+  load = jest.fn(async () => this.messages);
+}
+
+function createMessage(overrides: Partial<Message> = {}): Message {
+  return {
+    clientMessageId,
+    content: 'Hello',
+    conversationId,
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    deletedAt: null,
+    id: '1df57c3f-4382-45c8-811b-49090a2c409b',
+    sender,
+    senderId: sender.id,
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+    ...overrides,
+  };
+}
+
+function createOutgoingMessage(overrides: Partial<OutgoingMessage> = {}): OutgoingMessage {
+  return {
+    attemptCount: 0,
+    clientMessageId,
+    content: 'Hello',
+    conversationId,
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    status: 'queued',
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+    ...overrides,
+  };
+}
+
+function createHarness({
+  initialStatus = 'closed',
+  storageMessages = [],
+}: {
+  initialStatus?: RealtimeConnectionStatus;
+  storageMessages?: OutgoingMessage[];
+} = {}) {
+  let eventListener: ((event: RealtimeEvent) => void) | null = null;
+  let statusListener: ((status: RealtimeConnectionStatus) => void) | null = null;
+  const api = {sendMessage: jest.fn(async () => ({message: createMessage()}))};
+  const realtime = {
+    sendJson: jest.fn(() => true),
+    subscribe: jest.fn((listener: (event: RealtimeEvent) => void) => {
+      eventListener = listener;
+      return jest.fn();
+    }),
+    subscribeStatus: jest.fn((listener: (status: RealtimeConnectionStatus) => void) => {
+      statusListener = listener;
+      listener(initialStatus);
+      return jest.fn();
+    }),
+  };
+  const storage = new FakeStorage(storageMessages);
+  const outbox = new MessageOutbox({
+    api,
+    createClientMessageId: () => clientMessageId,
+    now: () => new Date('2026-01-01T00:00:00.000Z'),
+    realtime,
+    storage,
+  });
+
+  return {
+    api,
+    emitEvent: (event: RealtimeEvent) => eventListener?.(event),
+    emitStatus: (status: RealtimeConnectionStatus) => statusListener?.(status),
+    outbox,
+    realtime,
+    storage,
+  };
+}
+
+async function flushPromises() {
+  for (let index = 0; index < 10; index += 1) {
+    await Promise.resolve();
+  }
+}
+
+describe('MessageOutbox', () => {
+  it('falls back to REST with the same clientMessageId when realtime is unavailable', async () => {
+    const harness = createHarness({initialStatus: 'closed'});
+    const updates: OutgoingMessage[][] = [];
+
+    harness.outbox.subscribe(messages => updates.push(messages));
+    await harness.outbox.start();
+    await harness.outbox.enqueue({content: 'Hello', conversationId});
+    await flushPromises();
+
+    expect(harness.realtime.sendJson).not.toHaveBeenCalled();
+    expect(harness.api.sendMessage).toHaveBeenCalledWith({
+      clientMessageId,
+      content: 'Hello',
+      conversationId,
+    });
+    expect(harness.outbox.snapshot()).toEqual([]);
+    expect(updates.at(-1)).toEqual([]);
+  });
+
+  it('sends through realtime when open and removes the durable item after confirmation', async () => {
+    const harness = createHarness({initialStatus: 'open'});
+
+    await harness.outbox.start();
+    await harness.outbox.enqueue({content: 'Hello', conversationId});
+    await flushPromises();
+
+    expect(harness.realtime.sendJson).toHaveBeenCalledWith({
+      clientMessageId,
+      content: 'Hello',
+      conversationId,
+      type: 'message.create',
+    });
+    expect(harness.api.sendMessage).not.toHaveBeenCalled();
+    expect(harness.outbox.snapshot()).toMatchObject([{status: 'sending'}]);
+
+    await harness.emitEvent({message: createMessage(), type: 'message.created'});
+    await flushPromises();
+
+    expect(harness.outbox.snapshot()).toEqual([]);
+  });
+
+  it('resets in-flight durable messages to queued on startup and retries with the same id', async () => {
+    const harness = createHarness({
+      initialStatus: 'closed',
+      storageMessages: [createOutgoingMessage({attemptCount: 2, status: 'sending'})],
+    });
+
+    await harness.outbox.start();
+    await flushPromises();
+
+    expect(harness.api.sendMessage).toHaveBeenCalledWith({
+      clientMessageId,
+      content: 'Hello',
+      conversationId,
+    });
+  });
+
+  it('marks non-retryable REST errors as failed without dropping the queued message', async () => {
+    const harness = createHarness({initialStatus: 'closed'});
+    harness.api.sendMessage.mockRejectedValueOnce(new Error('validation failed'));
+
+    await harness.outbox.start();
+    await harness.outbox.enqueue({content: 'Hello', conversationId});
+    await flushPromises();
+
+    expect(harness.outbox.snapshot()).toMatchObject([
+      {clientMessageId, lastError: 'validation failed', status: 'failed'},
+    ]);
+  });
+
+  it('adds a confirmed message to the first cached history page', async () => {
+    const queryClient = new QueryClient();
+    const harness = createHarness({initialStatus: 'closed'});
+    queryClient.setQueryData(messageHistoryQueryKey(conversationId), {
+      pageParams: [null],
+      pages: [{messages: [], nextCursor: null}],
+    });
+
+    await harness.outbox.start({queryClient});
+    await harness.outbox.enqueue({content: 'Hello', conversationId});
+    await flushPromises();
+
+    expect(queryClient.getQueryData(messageHistoryQueryKey(conversationId))).toMatchObject({
+      pages: [{messages: [expect.objectContaining({clientMessageId})]}],
+    });
+  });
+});

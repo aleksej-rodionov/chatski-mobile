@@ -57,4 +57,25 @@ describe('conversationsApi', () => {
       }),
     );
   });
+
+  it('sends a message with its stable client id', async () => {
+    const request = jest.spyOn(authenticatedRestClient, 'request').mockResolvedValue({message: {}});
+
+    await conversationsApi.sendMessage({
+      clientMessageId: '066fd745-b52c-4220-a496-7851cbdf5043',
+      content: 'Hello',
+      conversationId: '9160fc10-55dc-4e55-a6f9-dbd1cf1673d7',
+    });
+
+    expect(request).toHaveBeenCalledWith(
+      '/conversations/9160fc10-55dc-4e55-a6f9-dbd1cf1673d7/messages',
+      expect.objectContaining({
+        json: {
+          clientMessageId: '066fd745-b52c-4220-a496-7851cbdf5043',
+          content: 'Hello',
+        },
+        method: 'POST',
+      }),
+    );
+  });
 });

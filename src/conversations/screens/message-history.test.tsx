@@ -3,9 +3,15 @@ import {fireEvent, render, screen, waitFor} from '@testing-library/react-native'
 import type {PropsWithChildren} from 'react';
 
 import type {Message, MessageCursor} from '@/domain';
+import {usersApi} from '@/users';
 
 import {conversationsApi} from '../conversations-api';
+import {useConversationOutbox} from '../use-message-outbox';
 import {MessageHistoryScreen} from './message-history';
+
+jest.mock('../use-message-outbox', () => ({
+  useConversationOutbox: jest.fn(),
+}));
 
 const conversationId = '9160fc10-55dc-4e55-a6f9-dbd1cf1673d7';
 const sender = {id: '45b87159-58fb-420c-87e1-8343f702c9dc', username: 'alice'};
@@ -39,6 +45,23 @@ function createMessage(overrides: Partial<Message> = {}): Message {
 }
 
 describe('<MessageHistoryScreen />', () => {
+  beforeEach(() => {
+    jest.spyOn(usersApi, 'getCurrent').mockResolvedValue({
+      user: {
+        ...sender,
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        email: 'alice@example.com',
+        emailVerified: true,
+        updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+      },
+    });
+    jest.mocked(useConversationOutbox).mockReturnValue({
+      messages: [],
+      retryMessage: jest.fn(),
+      sendMessage: jest.fn(),
+    });
+  });
+
   it('renders active and deleted messages distinctly', async () => {
     jest.spyOn(conversationsApi, 'listMessages').mockResolvedValue({
       messages: [
@@ -129,5 +152,60 @@ describe('<MessageHistoryScreen />', () => {
     await render(<MessageHistoryScreen conversationId={conversationId} />, {wrapper});
 
     expect(await screen.findByText('No messages yet.')).toBeOnTheScreen();
+  });
+
+  it('enqueues a trimmed optimistic message from the composer', async () => {
+    jest.spyOn(conversationsApi, 'listMessages').mockResolvedValue({
+      messages: [],
+      nextCursor: null,
+    });
+    const sendMessage = jest.fn();
+    jest.mocked(useConversationOutbox).mockReturnValue({
+      messages: [],
+      retryMessage: jest.fn(),
+      sendMessage,
+    });
+
+    await render(<MessageHistoryScreen conversationId={conversationId} />, {wrapper});
+    await screen.findByText('No messages yet.');
+    fireEvent.changeText(await screen.findByLabelText('Message'), '  Hi there  ');
+    await waitFor(() =>
+      expect(screen.getByRole('button', {name: 'Send'}).props.accessibilityState?.disabled).toBe(
+        false,
+      ),
+    );
+    fireEvent.press(screen.getByRole('button', {name: 'Send'}));
+
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledWith('Hi there'));
+  });
+
+  it('renders a failed optimistic message with retry action', async () => {
+    jest.spyOn(conversationsApi, 'listMessages').mockResolvedValue({
+      messages: [],
+      nextCursor: null,
+    });
+    const retryMessage = jest.fn();
+    jest.mocked(useConversationOutbox).mockReturnValue({
+      messages: [
+        {
+          attemptCount: 1,
+          clientMessageId: '066fd745-b52c-4220-a496-7851cbdf5043',
+          content: 'Still here',
+          conversationId,
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+          lastError: 'validation failed',
+          status: 'failed',
+          updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+      ],
+      retryMessage,
+      sendMessage: jest.fn(),
+    });
+
+    await render(<MessageHistoryScreen conversationId={conversationId} />, {wrapper});
+    fireEvent.press(await screen.findByRole('button', {name: 'Retry'}));
+
+    expect(await screen.findByText('Still here')).toBeOnTheScreen();
+    expect(retryMessage).toHaveBeenCalledWith('066fd745-b52c-4220-a496-7851cbdf5043');
   });
 });
