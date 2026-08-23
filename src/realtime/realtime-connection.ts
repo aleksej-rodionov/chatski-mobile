@@ -65,6 +65,7 @@ export class RealtimeConnection {
   private reconnectTimer: TimerHandle | null = null;
   private sessionUnsubscribe: Unsubscribe | null = null;
   private started = false;
+  private startGeneration = 0;
   private status: RealtimeConnectionStatus = 'closed';
   private transport: RealtimeTransport | null = null;
 
@@ -109,6 +110,9 @@ export class RealtimeConnection {
     }
 
     this.started = true;
+    this.startGeneration += 1;
+    const startGeneration = this.startGeneration;
+    this.appIsActive = this.appState.currentState === 'active';
     this.appStateSubscription = this.appState.addEventListener('change', state => {
       this.appIsActive = state === 'active';
 
@@ -135,7 +139,9 @@ export class RealtimeConnection {
     });
 
     void this.network.getNetworkStateAsync().then(state => {
-      this.applyNetworkState(state);
+      if (this.isCurrentStart(startGeneration)) {
+        this.applyNetworkState(state);
+      }
     });
   }
 
@@ -145,6 +151,7 @@ export class RealtimeConnection {
     }
 
     this.started = false;
+    this.startGeneration += 1;
     this.clearReconnectTimer();
     this.closeTransport(1000, 'client stopped');
     this.appStateSubscription?.remove();
@@ -251,6 +258,10 @@ export class RealtimeConnection {
   }
 
   private applyNetworkState(state: NetworkState): void {
+    if (!this.started) {
+      return;
+    }
+
     this.networkIsReachable = this.isReachable(state);
 
     if (this.networkIsReachable) {
@@ -263,15 +274,26 @@ export class RealtimeConnection {
     this.setStatus('offline');
   }
 
-  private scheduleReconnect(delayMs = this.nextReconnectDelay()): void {
+  private scheduleReconnect(delayMs?: number): void {
     if (!this.canConnect() || this.reconnectTimer !== null) {
       return;
     }
 
+    const reconnectDelayMs = delayMs ?? this.nextReconnectDelay();
+    const startGeneration = this.startGeneration;
+
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      void this.connect();
-    }, delayMs);
+      if (!this.isCurrentStart(startGeneration)) {
+        return;
+      }
+
+      void this.connect().catch(() => {
+        if (this.isCurrentStart(startGeneration) && this.canConnect()) {
+          this.scheduleReconnect();
+        }
+      });
+    }, reconnectDelayMs);
   }
 
   private nextReconnectDelay(): number {
@@ -289,6 +311,10 @@ export class RealtimeConnection {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+  }
+
+  private isCurrentStart(startGeneration: number): boolean {
+    return this.started && this.startGeneration === startGeneration;
   }
 
   private setStatus(status: RealtimeConnectionStatus): void {
