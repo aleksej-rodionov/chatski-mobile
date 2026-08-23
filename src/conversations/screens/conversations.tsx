@@ -44,7 +44,8 @@ export function ConversationsScreen() {
   });
   const createDirect = useMutation({
     mutationFn: conversationsApi.createDirect,
-    onSuccess: ({conversation}) => {
+    onSuccess: async ({conversation}) => {
+      await queryClient.cancelQueries({queryKey: conversationsQueryKey});
       queryClient.setQueryData<{conversations: Conversation[]}>(conversationsQueryKey, current => ({
         conversations: [
           conversation,
@@ -54,14 +55,19 @@ export function ConversationsScreen() {
       setSearch('');
     },
   });
-  const users = (searchResults.data?.users ?? []).filter(user => user.id !== profile.data?.user.id);
+  const users = profile.isSuccess
+    ? (searchResults.data?.users ?? []).filter(user => user.id !== profile.data.user.id)
+    : [];
+  const conversationRows = profile.isSuccess ? (conversations.data?.conversations ?? []) : [];
 
   return (
     <FlatList
       contentInsetAdjustmentBehavior="automatic"
       contentContainerStyle={styles.container}
-      data={conversations.data?.conversations ?? []}
+      data={conversationRows}
+      keyboardShouldPersistTaps="handled"
       keyExtractor={item => item.id}
+      testID="conversations-list"
       refreshControl={
         <RefreshControl
           refreshing={conversations.isRefetching && !conversations.isPending}
@@ -116,23 +122,34 @@ export function ConversationsScreen() {
                 {errorMessage(createDirect.error, 'Could not create the conversation.')}
               </Text>
             ) : null}
-            {users.map(user => (
-              <UserResult
-                disabled={createDirect.isPending}
-                key={user.id}
-                onPress={() => createDirect.mutate(user.id)}
-                user={user}
-              />
-            ))}
-            {validSearch.success && searchResults.isSuccess && users.length === 0 ? (
+            {profile.isSuccess
+              ? users.map(user => (
+                  <UserResult
+                    disabled={createDirect.isPending}
+                    key={user.id}
+                    onPress={() => createDirect.mutate(user.id)}
+                    user={user}
+                  />
+                ))
+              : null}
+            {profile.isSuccess &&
+            validSearch.success &&
+            searchResults.isSuccess &&
+            users.length === 0 ? (
               <Text selectable style={styles.hint}>
                 No users found.
               </Text>
             ) : null}
           </View>
 
-          {conversations.isPending ? (
+          {profile.isPending || conversations.isPending ? (
             <ActivityIndicator accessibilityLabel="Loading conversations" />
+          ) : null}
+          {profile.isError ? (
+            <ErrorState
+              message={errorMessage(profile.error, 'Could not identify the current user.')}
+              retry={() => void profile.refetch()}
+            />
           ) : null}
           {conversations.isError ? (
             <ErrorState
@@ -140,7 +157,9 @@ export function ConversationsScreen() {
               retry={() => void conversations.refetch()}
             />
           ) : null}
-          {conversations.isSuccess && conversations.data.conversations.length === 0 ? (
+          {profile.isSuccess &&
+          conversations.isSuccess &&
+          conversations.data.conversations.length === 0 ? (
             <Text selectable style={styles.empty}>
               No conversations yet. Find someone above to start one.
             </Text>

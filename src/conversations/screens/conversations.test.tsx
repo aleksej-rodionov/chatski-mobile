@@ -56,6 +56,16 @@ describe('<ConversationsScreen />', () => {
     expect(screen.getByLabelText('2 unread')).toBeOnTheScreen();
   });
 
+  it('preserves taps on search results while the keyboard is open', async () => {
+    mockInitialData();
+
+    await render(<ConversationsScreen />, {wrapper});
+
+    expect(screen.getByTestId('conversations-list').props.keyboardShouldPersistTaps).toBe(
+      'handled',
+    );
+  });
+
   it('searches users and inserts a created direct conversation', async () => {
     mockInitialData();
     jest.spyOn(usersApi, 'search').mockResolvedValue({users: [alice]});
@@ -70,6 +80,31 @@ describe('<ConversationsScreen />', () => {
     await waitFor(() => expect(createDirect).toHaveBeenCalledWith(alice.id, expect.anything()));
     expect(await screen.findByText('Direct conversation')).toBeOnTheScreen();
     expect(screen.getByLabelText('Find a person')).toHaveDisplayValue('');
+  });
+
+  it('cancels an older list request before inserting a created conversation', async () => {
+    mockInitialData();
+    jest.spyOn(usersApi, 'search').mockResolvedValue({users: [alice]});
+    jest.spyOn(conversationsApi, 'createDirect').mockResolvedValue({conversation});
+    const cancelQueries = jest.spyOn(QueryClient.prototype, 'cancelQueries');
+    await render(<ConversationsScreen />, {wrapper});
+
+    await fireEvent.changeText(screen.getByLabelText('Find a person'), 'alice');
+    await fireEvent.press(await screen.findByRole('button', {name: '@alice Start'}));
+
+    await waitFor(() => expect(cancelQueries).toHaveBeenCalledWith({queryKey: ['conversations']}));
+    expect(await screen.findByText('Direct conversation')).toBeOnTheScreen();
+  });
+
+  it('does not guess the direct participant when the profile request fails', async () => {
+    jest.spyOn(usersApi, 'getCurrent').mockRejectedValue(new Error('profile unavailable'));
+    jest.spyOn(conversationsApi, 'list').mockResolvedValue({conversations: [conversation]});
+
+    await render(<ConversationsScreen />, {wrapper});
+
+    expect(await screen.findByText('Could not identify the current user.')).toBeOnTheScreen();
+    expect(screen.queryByText('@current_user')).not.toBeOnTheScreen();
+    expect(screen.queryByText('@alice')).not.toBeOnTheScreen();
   });
 
   it('keeps creation retryable after an API error', async () => {
