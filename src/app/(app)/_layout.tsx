@@ -1,9 +1,10 @@
-import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
+import {QueryClient, QueryClientProvider, useQuery} from '@tanstack/react-query';
 import {useEffect, useState} from 'react';
 import {Stack} from 'expo-router/stack';
 
 import {messageOutbox} from '@/conversations';
 import {realtimeConnection} from '@/realtime';
+import {usersApi} from '@/users';
 
 export default function AppLayout() {
   const [queryClient] = useState(() => new QueryClient());
@@ -20,6 +21,7 @@ export default function AppLayout() {
 
   return (
     <QueryClientProvider client={queryClient}>
+      <MessageOutboxOwnerController />
       <Stack>
         <Stack.Screen name="index" options={{title: 'Chatski'}} />
         <Stack.Screen name="conversations/[conversationId]" options={{title: 'Messages'}} />
@@ -27,4 +29,20 @@ export default function AppLayout() {
       </Stack>
     </QueryClientProvider>
   );
+}
+
+export function MessageOutboxOwnerController() {
+  const profile = useQuery({
+    queryKey: ['users', 'me'],
+    queryFn: ({signal}) => usersApi.getCurrent(signal),
+  });
+  const ownerId = profile.data?.user.id;
+
+  useEffect(() => {
+    if (ownerId !== undefined) {
+      void messageOutbox.setOwner(ownerId);
+    }
+  }, [ownerId]);
+
+  return null;
 }

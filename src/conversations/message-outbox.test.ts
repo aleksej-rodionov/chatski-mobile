@@ -302,4 +302,66 @@ describe('MessageOutbox', () => {
       ),
     );
   });
+
+  it('discards a pending hydration after stop', async () => {
+    const load = createDeferred<OutgoingMessage[]>();
+    const harness = createHarness({initialStatus: 'closed'});
+    harness.storage.load.mockReturnValueOnce(load.promise);
+
+    await harness.outbox.start();
+    const setOwnerPromise = harness.outbox.setOwner(ownerId);
+    harness.outbox.stop();
+
+    load.resolve([createOutgoingMessage()]);
+    await setOwnerPromise;
+    await flushPromises();
+
+    expect(harness.outbox.snapshot()).toEqual([]);
+    expect(harness.api.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('discards a pending hydration after restart creates a new lifecycle', async () => {
+    const load = createDeferred<OutgoingMessage[]>();
+    const harness = createHarness({initialStatus: 'closed'});
+    harness.storage.load.mockReturnValueOnce(load.promise);
+
+    await harness.outbox.start();
+    const staleSetOwnerPromise = harness.outbox.setOwner(ownerId);
+    await waitFor(() => expect(harness.storage.load).toHaveBeenCalledTimes(1));
+    harness.outbox.stop();
+    await harness.outbox.start();
+
+    load.resolve([createOutgoingMessage()]);
+    await staleSetOwnerPromise;
+    await flushPromises();
+
+    expect(harness.outbox.snapshot()).toEqual([]);
+    expect(harness.api.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('does not let stale hydration block owner hydration after restart', async () => {
+    const staleLoad = createDeferred<OutgoingMessage[]>();
+    const freshMessage = createOutgoingMessage({content: 'Fresh', status: 'failed'});
+    const harness = createHarness({initialStatus: 'open'});
+    harness.storage.load
+      .mockReturnValueOnce(staleLoad.promise)
+      .mockResolvedValueOnce([freshMessage]);
+
+    await harness.outbox.start();
+    const staleSetOwnerPromise = harness.outbox.setOwner(ownerId);
+    await waitFor(() => expect(harness.storage.load).toHaveBeenCalledTimes(1));
+    harness.outbox.stop();
+    await harness.outbox.start();
+    const freshSetOwnerPromise = harness.outbox.setOwner(ownerId);
+
+    await waitFor(() => expect(harness.storage.load).toHaveBeenCalledTimes(2));
+    expect(harness.outbox.snapshot()).toEqual([freshMessage]);
+
+    staleLoad.resolve([createOutgoingMessage({content: 'Stale'})]);
+    await staleSetOwnerPromise;
+    await freshSetOwnerPromise;
+    await flushPromises();
+
+    expect(harness.outbox.snapshot()).toEqual([freshMessage]);
+  });
 });

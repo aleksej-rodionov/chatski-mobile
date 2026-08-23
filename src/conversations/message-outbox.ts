@@ -66,6 +66,7 @@ export class MessageOutbox {
   private readonly unsubscribeCallbacks: Unsubscribe[] = [];
   private drainRequested = false;
   private drainPromise: Promise<void> | null = null;
+  private lifecycleGeneration = 0;
   private messages: OutgoingMessage[] = [];
   private mutationPromise: Promise<void> = Promise.resolve();
   private ownerId: string | null = null;
@@ -100,6 +101,7 @@ export class MessageOutbox {
     }
 
     this.started = true;
+    this.lifecycleGeneration += 1;
     this.queryClient = queryClient ?? null;
     this.unsubscribeCallbacks.push(
       this.realtime.subscribe(event => void this.handleRealtimeEvent(event)),
@@ -121,6 +123,10 @@ export class MessageOutbox {
     }
 
     this.started = false;
+    this.lifecycleGeneration += 1;
+    this.drainPromise = null;
+    this.drainRequested = false;
+    this.mutationPromise = Promise.resolve();
     this.ownerId = null;
     this.messages = [];
     this.queryClient = null;
@@ -140,7 +146,13 @@ export class MessageOutbox {
   }
 
   async setOwner(ownerId: string | null): Promise<void> {
+    const lifecycleGeneration = this.lifecycleGeneration;
+
     await this.runMutation(async () => {
+      if (!this.isCurrentLifecycle(lifecycleGeneration)) {
+        return;
+      }
+
       if (this.ownerId === ownerId) {
         return;
       }
@@ -152,10 +164,12 @@ export class MessageOutbox {
         return;
       }
 
-      await this.hydrateOwner(ownerId);
+      await this.hydrateOwner(ownerId, lifecycleGeneration);
     });
 
-    void this.drain();
+    if (this.isCurrentLifecycle(lifecycleGeneration) && this.ownerId === ownerId) {
+      void this.drain();
+    }
   }
 
   async enqueue({
@@ -167,9 +181,18 @@ export class MessageOutbox {
     conversationId: string;
     ownerId: string;
   }): Promise<OutgoingMessage> {
+    const lifecycleGeneration = this.lifecycleGeneration;
     const message = await this.runMutation(async () => {
+      if (!this.isCurrentLifecycle(lifecycleGeneration)) {
+        throw new Error('Cannot enqueue a message while the outbox is stopped');
+      }
+
       if (this.ownerId !== ownerId) {
-        await this.hydrateOwner(ownerId);
+        await this.hydrateOwner(ownerId, lifecycleGeneration);
+      }
+
+      if (!this.isCurrentLifecycle(lifecycleGeneration) || this.ownerId !== ownerId) {
+        throw new Error('Cannot enqueue a message after the active user changed');
       }
 
       const now = this.now();
@@ -190,7 +213,9 @@ export class MessageOutbox {
 
       return outgoingMessage;
     });
-    void this.drain();
+    if (this.isCurrentLifecycle(lifecycleGeneration) && this.ownerId === ownerId) {
+      void this.drain();
+    }
 
     return message;
   }
@@ -201,30 +226,49 @@ export class MessageOutbox {
   }
 
   private async drain(): Promise<void> {
+    if (!this.started || this.ownerId === null) {
+      return;
+    }
+
     if (this.drainPromise !== null) {
       this.drainRequested = true;
       return this.drainPromise;
     }
 
-    this.drainPromise = (async () => {
+    const drainPromise = (async () => {
       do {
         this.drainRequested = false;
         await this.drainOnce();
       } while (this.started && this.drainRequested);
     })().finally(() => {
+      if (this.drainPromise !== drainPromise) {
+        return;
+      }
+
       this.drainPromise = null;
 
       if (this.started && this.drainRequested) {
         void this.drain();
       }
     });
+    this.drainPromise = drainPromise;
 
     return this.drainPromise;
   }
 
   private async drainOnce(): Promise<void> {
+    const ownerId = this.ownerId;
+
+    if (ownerId === null) {
+      return;
+    }
+
     for (const message of this.messages) {
-      if (message.status !== 'queued') {
+      if (!this.started || this.ownerId !== ownerId) {
+        return;
+      }
+
+      if (message.status !== 'queued' || message.ownerId !== ownerId) {
         continue;
       }
 
@@ -233,11 +277,19 @@ export class MessageOutbox {
   }
 
   private async send(message: OutgoingMessage): Promise<void> {
+    if (!this.isActiveOwner(message.ownerId)) {
+      return;
+    }
+
     await this.updateMessage(message.clientMessageId, {
       attemptCount: message.attemptCount + 1,
       lastError: undefined,
       status: 'sending',
     });
+
+    if (!this.isActiveOwner(message.ownerId)) {
+      return;
+    }
 
     if (this.realtimeStatus === 'open' && this.sendRealtime(message)) {
       return;
@@ -263,8 +315,14 @@ export class MessageOutbox {
         conversationId: message.conversationId,
       });
 
-      await this.confirmMessage(confirmedMessage);
+      if (this.isActiveOwner(message.ownerId)) {
+        await this.confirmMessage(confirmedMessage, message.ownerId);
+      }
     } catch (error) {
+      if (!this.isActiveOwner(message.ownerId)) {
+        return;
+      }
+
       await this.updateMessage(message.clientMessageId, {
         lastError: error instanceof Error ? error.message : 'Could not send the message',
         status: retryableRestError(error) ? 'queued' : 'failed',
@@ -274,11 +332,21 @@ export class MessageOutbox {
 
   private async handleRealtimeEvent(event: RealtimeEvent): Promise<void> {
     if (event.type === 'message.created') {
-      await this.confirmMessage(event.message);
+      const ownerId = this.ownerId;
+
+      if (ownerId !== null && event.message.senderId === ownerId) {
+        await this.confirmMessage(event.message, ownerId);
+      }
       return;
     }
 
     if (event.type === 'message.ack') {
+      const ownerId = this.ownerId;
+
+      if (ownerId === null || !this.hasMessage(event.clientMessageId, ownerId)) {
+        return;
+      }
+
       await this.removeMessage(event.clientMessageId);
       await this.queryClient?.invalidateQueries({
         queryKey: messageHistoryQueryKey(event.conversationId),
@@ -286,7 +354,11 @@ export class MessageOutbox {
     }
   }
 
-  private async confirmMessage(message: Message): Promise<void> {
+  private async confirmMessage(message: Message, ownerId: string): Promise<void> {
+    if (!this.hasMessage(message.clientMessageId, ownerId)) {
+      return;
+    }
+
     await this.removeMessage(message.clientMessageId);
     this.appendConfirmedMessage(message);
   }
@@ -377,11 +449,21 @@ export class MessageOutbox {
     await this.storage.save(this.ownerId, this.messages);
   }
 
-  private async hydrateOwner(ownerId: string): Promise<void> {
-    this.ownerId = ownerId;
-    this.messages = (await this.storage.load(ownerId)).map(message =>
-      message.status === 'sending' ? {...message, status: 'queued'} : message,
+  private async hydrateOwner(ownerId: string, lifecycleGeneration: number): Promise<void> {
+    if (!this.isCurrentLifecycle(lifecycleGeneration)) {
+      return;
+    }
+
+    const messages = (await this.storage.load(ownerId)).map(message =>
+      message.status === 'sending' ? {...message, status: 'queued' as const} : message,
     );
+
+    if (!this.isCurrentLifecycle(lifecycleGeneration)) {
+      return;
+    }
+
+    this.ownerId = ownerId;
+    this.messages = messages;
     await this.persist();
     this.emit();
   }
@@ -394,6 +476,20 @@ export class MessageOutbox {
     );
 
     return result;
+  }
+
+  private hasMessage(clientMessageId: string, ownerId: string): boolean {
+    return this.messages.some(
+      message => message.clientMessageId === clientMessageId && message.ownerId === ownerId,
+    );
+  }
+
+  private isActiveOwner(ownerId: string): boolean {
+    return this.started && this.ownerId === ownerId;
+  }
+
+  private isCurrentLifecycle(lifecycleGeneration: number): boolean {
+    return this.started && this.lifecycleGeneration === lifecycleGeneration;
   }
 
   private emit(): void {

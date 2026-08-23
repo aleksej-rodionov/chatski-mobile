@@ -52,6 +52,7 @@ function sortVisibleMessages(messages: VisibleMessage[]) {
 
 export function MessageHistoryScreen({conversationId}: {conversationId: string}) {
   const [draft, setDraft] = useState('');
+  const [sendError, setSendError] = useState<string | null>(null);
   const profile = useQuery({
     queryKey: ['users', 'me'],
     queryFn: ({signal}) => usersApi.getCurrent(signal),
@@ -109,8 +110,13 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
       return;
     }
 
-    setDraft('');
-    await outbox.sendMessage(normalizedDraft);
+    try {
+      await outbox.sendMessage(normalizedDraft);
+      setDraft('');
+      setSendError(null);
+    } catch {
+      setSendError('Could not save the message. Try again.');
+    }
   }
 
   return (
@@ -152,7 +158,13 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
           <MessageComposer
             disabled={!canSend}
             isBootstrappingUser={profile.isPending}
-            onChangeText={setDraft}
+            onChangeText={value => {
+              setDraft(value);
+              if (sendError !== null) {
+                setSendError(null);
+              }
+            }}
+            error={sendError}
             onSubmit={() => void sendDraft()}
             value={draft}
           />
@@ -174,12 +186,14 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
 
 function MessageComposer({
   disabled,
+  error,
   isBootstrappingUser,
   onChangeText,
   onSubmit,
   value,
 }: {
   disabled: boolean;
+  error: string | null;
   isBootstrappingUser: boolean;
   onChangeText(value: string): void;
   onSubmit(): void;
@@ -187,27 +201,34 @@ function MessageComposer({
 }) {
   return (
     <View style={styles.composer}>
-      <TextInput
-        accessibilityLabel="Message"
-        editable={!isBootstrappingUser}
-        multiline
-        onChangeText={onChangeText}
-        placeholder="Message"
-        style={styles.input}
-        value={value}
-      />
-      <Pressable
-        accessibilityRole="button"
-        disabled={disabled}
-        onPress={onSubmit}
-        style={({pressed}) => [
-          styles.sendButton,
-          disabled && styles.disabledButton,
-          pressed && styles.pressed,
-        ]}
-      >
-        <Text style={styles.sendButtonText}>Send</Text>
-      </Pressable>
+      <View style={styles.composerControls}>
+        <TextInput
+          accessibilityLabel="Message"
+          editable={!isBootstrappingUser}
+          multiline
+          onChangeText={onChangeText}
+          placeholder="Message"
+          style={styles.input}
+          value={value}
+        />
+        <Pressable
+          accessibilityRole="button"
+          disabled={disabled}
+          onPress={onSubmit}
+          style={({pressed}) => [
+            styles.sendButton,
+            disabled && styles.disabledButton,
+            pressed && styles.pressed,
+          ]}
+        >
+          <Text style={styles.sendButtonText}>Send</Text>
+        </Pressable>
+      </View>
+      {error ? (
+        <Text selectable accessibilityLiveRegion="polite" style={styles.composerError}>
+          {error}
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -301,7 +322,9 @@ function ErrorState({message, retry}: {message: string; retry(): void}) {
 const styles = StyleSheet.create({
   container: {gap: 12, padding: 16, paddingBottom: 32},
   content: {color: '#17212b', fontSize: 16, lineHeight: 22},
-  composer: {flexDirection: 'row', gap: 8},
+  composer: {gap: 8},
+  composerControls: {flexDirection: 'row', gap: 8},
+  composerError: {color: '#c5221f'},
   deletedContent: {color: '#68727d', fontStyle: 'italic'},
   deletedMessageRow: {backgroundColor: '#f4f6f8', borderStyle: 'dashed'},
   disabledButton: {opacity: 0.45},

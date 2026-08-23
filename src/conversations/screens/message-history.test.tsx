@@ -179,6 +179,31 @@ describe('<MessageHistoryScreen />', () => {
     await waitFor(() => expect(sendMessage).toHaveBeenCalledWith('Hi there'));
   });
 
+  it('keeps the draft visible when durable enqueue fails', async () => {
+    jest.spyOn(conversationsApi, 'listMessages').mockResolvedValue({
+      messages: [],
+      nextCursor: null,
+    });
+    jest.mocked(useConversationOutbox).mockReturnValue({
+      messages: [],
+      retryMessage: jest.fn(),
+      sendMessage: jest.fn().mockRejectedValue(new Error('storage failed')),
+    });
+
+    await render(<MessageHistoryScreen conversationId={conversationId} />, {wrapper});
+    await screen.findByText('No messages yet.');
+    fireEvent.changeText(await screen.findByLabelText('Message'), 'Do not lose me');
+    await waitFor(() =>
+      expect(screen.getByRole('button', {name: 'Send'}).props.accessibilityState?.disabled).toBe(
+        false,
+      ),
+    );
+    fireEvent.press(screen.getByRole('button', {name: 'Send'}));
+
+    expect(await screen.findByDisplayValue('Do not lose me')).toBeOnTheScreen();
+    expect(await screen.findByText('Could not save the message. Try again.')).toBeOnTheScreen();
+  });
+
   it('renders a failed optimistic message with retry action', async () => {
     jest.spyOn(conversationsApi, 'listMessages').mockResolvedValue({
       messages: [],
