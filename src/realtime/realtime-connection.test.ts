@@ -14,6 +14,8 @@ class FakeTransport {
   private eventListener: ((event: RealtimeEvent) => void) | null = null;
   private statusListener: ((status: RealtimeTransportStatus) => void) | null = null;
 
+  constructor(readonly accessToken: string) {}
+
   emitError(error: RealtimeTransportError): void {
     this.errorListener?.(error);
   }
@@ -96,8 +98,8 @@ function createHarness(options: {networkSnapshot?: Promise<NetworkState>} = {}) 
     network,
     random: () => 0,
     session,
-    transportFactory: () => {
-      const transport = new FakeTransport();
+    transportFactory: ({accessToken}) => {
+      const transport = new FakeTransport(accessToken);
       transports.push(transport);
       return transport as never;
     },
@@ -243,6 +245,32 @@ describe('RealtimeConnection', () => {
     jest.advanceTimersByTime(1);
     await flushPromises();
     expect(harness.transports[3]?.connect).toHaveBeenCalled();
+  });
+
+  it('ignores a stale session snapshot after credentials change', async () => {
+    const staleSnapshot = createDeferred<{
+      revision: number;
+      tokens: typeof sessionTokens;
+    }>();
+    const freshTokens = {accessToken: 'fresh-access-token', refreshToken: 'fresh-refresh-token'};
+    const harness = createHarness();
+    harness.session.snapshot
+      .mockImplementationOnce(() => staleSnapshot.promise)
+      .mockResolvedValueOnce({revision: 2, tokens: freshTokens});
+
+    harness.connection.start();
+    await flushPromises();
+    jest.runOnlyPendingTimers();
+    await flushPromises();
+    harness.sessionListener?.(freshTokens);
+    jest.runOnlyPendingTimers();
+    await flushPromises();
+    staleSnapshot.resolve({revision: 1, tokens: sessionTokens});
+    await flushPromises();
+
+    expect(harness.transports).toHaveLength(1);
+    expect(harness.transports[0]?.accessToken).toBe(freshTokens.accessToken);
+    expect(harness.transports[0]?.connect).toHaveBeenCalled();
   });
 
   it('resets reconnect backoff for each new lifecycle', async () => {

@@ -64,6 +64,7 @@ export class RealtimeConnection {
   private networkStateSequence = 0;
   private reconnectAttempt = 0;
   private reconnectTimer: TimerHandle | null = null;
+  private sessionGeneration = 0;
   private sessionUnsubscribe: Unsubscribe | null = null;
   private started = false;
   private startGeneration = 0;
@@ -133,6 +134,7 @@ export class RealtimeConnection {
       this.applyNetworkState(state);
     });
     this.sessionUnsubscribe = this.session.subscribe(tokens => {
+      this.sessionGeneration += 1;
       this.closeTransport();
 
       if (tokens === null) {
@@ -204,10 +206,15 @@ export class RealtimeConnection {
       return;
     }
 
+    const sessionGeneration = this.sessionGeneration;
     const snapshot = await this.session.snapshot();
     const tokens = snapshot.tokens;
 
-    if (!this.canConnect() || this.transport !== null) {
+    if (
+      !this.canConnect() ||
+      this.transport !== null ||
+      this.sessionGeneration !== sessionGeneration
+    ) {
       return;
     }
 
