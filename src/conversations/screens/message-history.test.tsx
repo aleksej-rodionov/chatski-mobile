@@ -70,6 +70,7 @@ describe('<MessageHistoryScreen />', () => {
         messages: [
           createMessage({
             content: 'Older message',
+            createdAt: new Date('2025-12-31T23:59:00.000Z'),
             id: '47dd4145-4d08-4a02-8a0d-3517cfde2727',
           }),
         ],
@@ -90,6 +91,32 @@ describe('<MessageHistoryScreen />', () => {
     expect(screen.getAllByText(/message|Hello there/).map(node => node.props.children)).toEqual([
       'Older message',
       'Hello there',
+    ]);
+  });
+
+  it('normalizes newest-first messages within a page into history order', async () => {
+    jest.spyOn(conversationsApi, 'listMessages').mockResolvedValue({
+      messages: [
+        createMessage({
+          content: 'Newest message',
+          createdAt: new Date('2026-01-01T00:02:00.000Z'),
+          id: '47dd4145-4d08-4a02-8a0d-3517cfde2727',
+        }),
+        createMessage({
+          content: 'Oldest message',
+          createdAt: new Date('2026-01-01T00:01:00.000Z'),
+          id: '31fb6423-6d32-4ccb-bd59-558f8b024ebe',
+        }),
+      ],
+      nextCursor: null,
+    });
+
+    await render(<MessageHistoryScreen conversationId={conversationId} />, {wrapper});
+
+    await screen.findByText('Oldest message');
+    expect(screen.getAllByText(/message/).map(node => node.props.children)).toEqual([
+      'Oldest message',
+      'Newest message',
     ]);
   });
 

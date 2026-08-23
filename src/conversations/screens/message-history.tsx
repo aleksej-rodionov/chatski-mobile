@@ -21,6 +21,14 @@ function errorMessage(error: unknown, fallback: string) {
   return error instanceof RestClientError ? error.message : fallback;
 }
 
+function sortMessagesByHistoryOrder(messages: Message[]) {
+  return messages.toSorted((left, right) => {
+    const createdAtDiff = left.createdAt.getTime() - right.createdAt.getTime();
+
+    return createdAtDiff === 0 ? left.id.localeCompare(right.id) : createdAtDiff;
+  });
+}
+
 export function MessageHistoryScreen({conversationId}: {conversationId: string}) {
   const history = useInfiniteQuery<
     MessagesPage,
@@ -36,7 +44,7 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
     getNextPageParam: lastPage => lastPage.nextCursor,
   });
   const messages = history.data
-    ? history.data.pages.toReversed().flatMap(page => page.messages)
+    ? sortMessagesByHistoryOrder(history.data.pages.flatMap(page => page.messages))
     : [];
 
   return (
