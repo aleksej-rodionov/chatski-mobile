@@ -77,9 +77,7 @@ describe('<ConversationsScreen />', () => {
     await fireEvent.changeText(screen.getByLabelText('Find a person'), 'Alice');
     await fireEvent.press(await screen.findByRole('button', {name: '@alice Start'}));
 
-    await waitFor(() =>
-      expect(createDirect).toHaveBeenCalledWith(alice.id, expect.anything()),
-    );
+    await waitFor(() => expect(createDirect).toHaveBeenCalledWith(alice.id));
     expect(await screen.findByText('Direct conversation')).toBeOnTheScreen();
     expect(screen.getByLabelText('Find a person')).toHaveDisplayValue('');
   });
