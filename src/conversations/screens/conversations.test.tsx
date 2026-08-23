@@ -1,0 +1,87 @@
+import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
+import {fireEvent, render, screen, waitFor} from '@testing-library/react-native';
+import type {PropsWithChildren} from 'react';
+
+import type {Conversation} from '@/domain';
+import {usersApi} from '@/users';
+
+import {conversationsApi} from '../conversations-api';
+import {ConversationsScreen} from './conversations';
+
+const currentUser = {
+  createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  email: 'me@example.com',
+  emailVerified: true,
+  id: '45b87159-58fb-420c-87e1-8343f702c9dc',
+  updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+  username: 'current_user',
+};
+const alice = {id: 'a8584b33-805d-40d9-854c-50cba835aada', username: 'alice'};
+const conversation: Conversation = {
+  createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  creator: currentUser,
+  creatorId: currentUser.id,
+  id: '9160fc10-55dc-4e55-a6f9-dbd1cf1673d7',
+  participants: [
+    {...currentUser, joinedAt: new Date('2026-01-01T00:00:00.000Z')},
+    {...alice, joinedAt: new Date('2026-01-01T00:00:00.000Z')},
+  ],
+  type: 'DIRECT',
+  unreadCount: 2,
+  updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+};
+
+function wrapper({children}: PropsWithChildren) {
+  const client = new QueryClient({
+    defaultOptions: {
+      mutations: {gcTime: Number.POSITIVE_INFINITY},
+      queries: {gcTime: Number.POSITIVE_INFINITY, retry: false},
+    },
+  });
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+}
+
+function mockInitialData(conversations: Conversation[] = []) {
+  jest.spyOn(usersApi, 'getCurrent').mockResolvedValue({user: currentUser});
+  jest.spyOn(conversationsApi, 'list').mockResolvedValue({conversations});
+}
+
+describe('<ConversationsScreen />', () => {
+  it('renders direct conversations with the other participant and unread count', async () => {
+    mockInitialData([conversation]);
+
+    await render(<ConversationsScreen />, {wrapper});
+
+    expect(await screen.findByText('@alice')).toBeOnTheScreen();
+    expect(screen.getByLabelText('2 unread')).toBeOnTheScreen();
+  });
+
+  it('searches users and inserts a created direct conversation', async () => {
+    mockInitialData();
+    jest.spyOn(usersApi, 'search').mockResolvedValue({users: [alice]});
+    const createDirect = jest
+      .spyOn(conversationsApi, 'createDirect')
+      .mockResolvedValue({conversation});
+    await render(<ConversationsScreen />, {wrapper});
+
+    await fireEvent.changeText(screen.getByLabelText('Find a person'), 'Alice');
+    await fireEvent.press(await screen.findByRole('button', {name: '@alice Start'}));
+
+    await waitFor(() => expect(createDirect).toHaveBeenCalledWith(alice.id, expect.anything()));
+    expect(await screen.findByText('Direct conversation')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Find a person')).toHaveDisplayValue('');
+  });
+
+  it('keeps creation retryable after an API error', async () => {
+    mockInitialData();
+    jest.spyOn(usersApi, 'search').mockResolvedValue({users: [alice]});
+    jest.spyOn(conversationsApi, 'createDirect').mockRejectedValue(new Error('network'));
+    await render(<ConversationsScreen />, {wrapper});
+
+    await fireEvent.changeText(screen.getByLabelText('Find a person'), 'alice');
+    await fireEvent.press(await screen.findByRole('button', {name: '@alice Start'}));
+
+    expect(await screen.findByText('Could not create the conversation.')).toBeOnTheScreen();
+    expect(screen.getByRole('button', {name: '@alice Start'})).toBeEnabled();
+  });
+});
