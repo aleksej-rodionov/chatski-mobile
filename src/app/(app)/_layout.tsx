@@ -6,6 +6,9 @@ import {messageOutbox} from '@/conversations';
 import {realtimeConnection} from '@/realtime';
 import {usersApi} from '@/users';
 
+const OWNER_HYDRATION_RETRY_DELAY_MS = 1000;
+const OWNER_HYDRATION_RETRY_MAX_DELAY_MS = 30000;
+
 export default function AppLayout() {
   const [queryClient] = useState(() => new QueryClient());
 
@@ -40,9 +43,49 @@ export function MessageOutboxOwnerController() {
   const ownerId = data?.user.id;
 
   useEffect(() => {
-    if (ownerId !== undefined) {
-      void messageOutbox.setOwner(ownerId);
+    if (ownerId === undefined) {
+      return;
     }
+
+    const hydratedOwnerId = ownerId;
+    let isCurrentOwner = true;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let attemptCount = 0;
+
+    function clearRetryTimer() {
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    }
+
+    function hydrateOwner() {
+      void messageOutbox.setOwner(hydratedOwnerId).then(
+        () => {
+          attemptCount = 0;
+        },
+        () => {
+          if (!isCurrentOwner) {
+            return;
+          }
+
+          attemptCount += 1;
+          const delayMs = Math.min(
+            OWNER_HYDRATION_RETRY_DELAY_MS * 2 ** Math.min(attemptCount - 1, 10),
+            OWNER_HYDRATION_RETRY_MAX_DELAY_MS,
+          );
+          clearRetryTimer();
+          retryTimer = setTimeout(hydrateOwner, delayMs);
+        },
+      );
+    }
+
+    hydrateOwner();
+
+    return () => {
+      isCurrentOwner = false;
+      clearRetryTimer();
+    };
   }, [ownerId]);
 
   useEffect(

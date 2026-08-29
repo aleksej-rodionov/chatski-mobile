@@ -598,7 +598,10 @@ export class MessageOutbox {
         throw error;
       }
       this.emit();
-      if (this.isCurrentLifecycle(lifecycleGeneration) && this.realtimeStatus === 'open') {
+      if (
+        this.isCurrentLifecycle(lifecycleGeneration) &&
+        ['closed', 'connecting', 'open'].includes(this.realtimeStatus)
+      ) {
         this.requestDrain();
       }
     });

@@ -77,4 +77,27 @@ describe('<MessageOutboxOwnerController />', () => {
     await waitFor(() => expect(usersApi.getCurrent).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(setOwner).toHaveBeenCalledWith(user.id));
   });
+
+  it('retries owner hydration when the outbox storage load fails', async () => {
+    jest.useFakeTimers();
+    try {
+      jest.spyOn(usersApi, 'getCurrent').mockResolvedValue({user});
+      const setOwner = jest
+        .spyOn(messageOutbox, 'setOwner')
+        .mockRejectedValueOnce(new Error('storage unavailable'))
+        .mockResolvedValueOnce();
+
+      render(<MessageOutboxOwnerController />, {wrapper});
+
+      await waitFor(() => expect(setOwner).toHaveBeenCalledTimes(1));
+      await act(async () => {
+        jest.advanceTimersByTime(1000);
+      });
+
+      await waitFor(() => expect(setOwner).toHaveBeenCalledTimes(2));
+      expect(setOwner).toHaveBeenLastCalledWith(user.id);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

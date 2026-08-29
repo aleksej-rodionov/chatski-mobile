@@ -15,7 +15,7 @@ export function useConversationOutbox(conversationId: string, ownerId: string | 
   );
   useEffect(() => {
     if (ownerId !== undefined) {
-      void messageOutbox.setOwner(ownerId);
+      void messageOutbox.setOwner(ownerId).catch(() => undefined);
     }
   }, [ownerId]);
 

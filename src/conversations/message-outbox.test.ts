@@ -461,7 +461,7 @@ describe('MessageOutbox', () => {
     expect(harness.storage.saveOwnerIds).toContain(ownerId);
   });
 
-  it('requeues unconfirmed realtime sends when the connection closes', async () => {
+  it('drains unconfirmed realtime sends through REST when the connection closes', async () => {
     const harness = createHarness({initialStatus: 'open'});
 
     await harness.outbox.start();
@@ -471,14 +471,28 @@ describe('MessageOutbox', () => {
     expect(harness.outbox.snapshot()).toMatchObject([{status: 'sending'}]);
 
     harness.emitStatus('closed');
+
+    await waitFor(() =>
+      expect(harness.api.sendMessage).toHaveBeenCalledWith({
+        clientMessageId,
+        content: 'Hello',
+        conversationId,
+      }),
+    );
+    await waitFor(() => expect(harness.outbox.snapshot()).toEqual([]));
+  });
+
+  it('does not drain requeued realtime sends through REST while offline', async () => {
+    const harness = createHarness({initialStatus: 'open'});
+
+    await harness.outbox.start();
+    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
     await flushPromises();
 
-    expect(harness.outbox.snapshot()).toMatchObject([{status: 'queued'}]);
+    harness.emitStatus('offline');
 
-    harness.emitStatus('open');
-    await flushPromises();
-
-    expect(harness.realtime.sendJson).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(harness.outbox.snapshot()).toMatchObject([{status: 'queued'}]));
+    expect(harness.api.sendMessage).not.toHaveBeenCalled();
   });
 
   it('drains after a close-path requeue completes during a fast reconnect', async () => {
