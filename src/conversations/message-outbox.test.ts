@@ -1,6 +1,7 @@
 import {QueryClient} from '@tanstack/react-query';
 import {waitFor} from '@testing-library/react-native';
 
+import {RestClientError} from '@/api';
 import type {Message} from '@/domain';
 import type {RealtimeConnectionStatus, RealtimeEvent} from '@/realtime';
 
@@ -75,9 +76,11 @@ function createOutgoingMessage(overrides: Partial<OutgoingMessage> = {}): Outgoi
 
 function createHarness({
   initialStatus = 'closed',
+  retryDelayMs,
   storageMessages = [],
 }: {
   initialStatus?: RealtimeConnectionStatus;
+  retryDelayMs?: number;
   storageMessages?: OutgoingMessage[];
 } = {}) {
   let eventListener: ((event: RealtimeEvent) => void) | null = null;
@@ -104,6 +107,7 @@ function createHarness({
       clientMessageIds[clientMessageIdIndex++] ?? '323f3485-2788-4e3f-84c3-113b16405f6f',
     now: () => new Date('2026-01-01T00:00:00.000Z'),
     realtime,
+    retryDelayMs,
     storage,
   });
 
@@ -255,6 +259,45 @@ describe('MessageOutbox', () => {
     ]);
   });
 
+  it('reschedules queued messages after retryable REST failures', async () => {
+    const harness = createHarness({initialStatus: 'closed', retryDelayMs: 1});
+    harness.api.sendMessage
+      .mockRejectedValueOnce(
+        new RestClientError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Try later',
+          status: 500,
+        }),
+      )
+      .mockResolvedValueOnce({message: createMessage()});
+
+    await harness.outbox.start();
+    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
+
+    await waitFor(() => expect(harness.api.sendMessage).toHaveBeenCalledTimes(2));
+    expect(harness.outbox.snapshot()).toEqual([]);
+  });
+
+  it('rolls back status updates when durable persistence fails', async () => {
+    const harness = createHarness({initialStatus: 'open'});
+
+    await harness.outbox.start();
+    await harness.outbox.setOwner(ownerId);
+    harness.storage.save.mockImplementation(async (savedOwnerId, messages) => {
+      if (messages.some(message => message.status === 'sending')) {
+        throw new Error('storage unavailable');
+      }
+
+      harness.storage.saveOwnerIds.push(savedOwnerId);
+      harness.storage.messages = messages;
+    });
+    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
+    await flushPromises();
+
+    expect(harness.realtime.sendJson).not.toHaveBeenCalled();
+    expect(harness.outbox.snapshot()).toMatchObject([{status: 'queued'}]);
+  });
+
   it('adds a confirmed message to the first cached history page', async () => {
     const queryClient = new QueryClient();
     const harness = createHarness({initialStatus: 'closed'});
@@ -270,6 +313,22 @@ describe('MessageOutbox', () => {
     await waitFor(() =>
       expect(queryClient.getQueryData(messageHistoryQueryKey(conversationId))).toMatchObject({
         pages: [{messages: [expect.objectContaining({clientMessageId})]}],
+      }),
+    );
+    queryClient.clear();
+  });
+
+  it('invalidates message history when confirmation arrives before cache data', async () => {
+    const queryClient = new QueryClient();
+    const invalidateQueries = jest.spyOn(queryClient, 'invalidateQueries');
+    const harness = createHarness({initialStatus: 'closed'});
+
+    await harness.outbox.start({queryClient});
+    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
+
+    await waitFor(() =>
+      expect(invalidateQueries).toHaveBeenCalledWith({
+        queryKey: messageHistoryQueryKey(conversationId),
       }),
     );
     queryClient.clear();

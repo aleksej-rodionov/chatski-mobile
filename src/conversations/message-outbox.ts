@@ -35,12 +35,15 @@ type MessageOutboxOptions = {
   createClientMessageId?: () => string;
   now?: () => Date;
   realtime?: Realtime;
+  retryDelayMs?: number;
   storage?: OutboxStorage;
 };
 
 type StartOptions = {
   queryClient?: QueryClient;
 };
+
+type TimerHandle = ReturnType<typeof setTimeout>;
 
 function defaultClientMessageId() {
   const randomUUID = globalThis.crypto?.randomUUID;
@@ -72,6 +75,7 @@ export class MessageOutbox {
   private ownerId: string | null = null;
   private queryClient: QueryClient | null = null;
   private realtimeStatus: RealtimeConnectionStatus = 'closed';
+  private retryTimer: TimerHandle | null = null;
   private started = false;
 
   constructor({
@@ -79,12 +83,14 @@ export class MessageOutbox {
     createClientMessageId = defaultClientMessageId,
     now = () => new Date(),
     realtime = realtimeConnection,
+    retryDelayMs = 1000,
     storage = new MessageOutboxStorage(),
   }: MessageOutboxOptions = {}) {
     this.api = api;
     this.createClientMessageId = createClientMessageId;
     this.now = now;
     this.realtime = realtime;
+    this.retryDelayMs = retryDelayMs;
     this.storage = storage;
   }
 
@@ -92,6 +98,7 @@ export class MessageOutbox {
   private readonly createClientMessageId: () => string;
   private readonly now: () => Date;
   private readonly realtime: Realtime;
+  private readonly retryDelayMs: number;
   private readonly storage: OutboxStorage;
 
   async start({queryClient}: StartOptions = {}): Promise<void> {
@@ -109,13 +116,13 @@ export class MessageOutbox {
       this.realtime.subscribeStatus(status => {
         this.realtimeStatus = status;
         if (status === 'open') {
-          void this.drain();
+          this.requestDrain();
         } else {
           void this.requeueSendingMessages(lifecycleGeneration);
         }
       }),
     );
-    void this.drain();
+    this.requestDrain();
   }
 
   stop(): void {
@@ -127,6 +134,7 @@ export class MessageOutbox {
     this.lifecycleGeneration += 1;
     this.drainPromise = null;
     this.drainRequested = false;
+    this.clearRetryTimer();
     this.mutationPromise = Promise.resolve();
     this.ownerId = null;
     this.messages = [];
@@ -169,7 +177,7 @@ export class MessageOutbox {
     });
 
     if (this.isCurrentLifecycle(lifecycleGeneration) && this.ownerId === ownerId) {
-      void this.drain();
+      this.requestDrain();
     }
   }
 
@@ -228,7 +236,7 @@ export class MessageOutbox {
       return outgoingMessage;
     });
     if (this.isCurrentLifecycle(lifecycleGeneration) && this.ownerId === ownerId) {
-      void this.drain();
+      this.requestDrain();
     }
 
     return message;
@@ -262,7 +270,7 @@ export class MessageOutbox {
       this.drainPromise = null;
 
       if (this.started && this.drainRequested) {
-        void this.drain();
+        this.requestDrain();
       }
     });
     this.drainPromise = drainPromise;
@@ -338,10 +346,14 @@ export class MessageOutbox {
         return;
       }
 
+      const retryable = retryableRestError(error);
       await this.updateMessage(message.clientMessageId, {
         lastError: error instanceof Error ? error.message : 'Could not send the message',
-        status: retryableRestError(error) ? 'queued' : 'failed',
+        status: retryable ? 'queued' : 'failed',
       });
+      if (retryable) {
+        this.scheduleRetryDrain();
+      }
     }
   }
 
@@ -384,32 +396,39 @@ export class MessageOutbox {
     }
 
     await this.removeMessage(message.clientMessageId);
-    this.appendConfirmedMessage(message);
+    void this.appendConfirmedMessage(message).catch(() => undefined);
   }
 
-  private appendConfirmedMessage(message: Message): void {
-    this.queryClient?.setQueryData<InfiniteData<MessagesPage>>(
-      messageHistoryQueryKey(message.conversationId),
-      current => {
-        if (
-          !current ||
-          current.pages.some(page => page.messages.some(item => item.id === message.id))
-        ) {
-          return current;
-        }
+  private async appendConfirmedMessage(message: Message): Promise<void> {
+    const queryClient = this.queryClient;
+    const queryKey = messageHistoryQueryKey(message.conversationId);
 
-        const [firstPage, ...restPages] = current.pages;
+    if (!queryClient) {
+      return;
+    }
 
-        if (!firstPage) {
-          return current;
-        }
+    const current = queryClient.getQueryData<InfiniteData<MessagesPage>>(queryKey);
 
-        return {
-          ...current,
-          pages: [{...firstPage, messages: [message, ...firstPage.messages]}, ...restPages],
-        };
-      },
-    );
+    if (!current) {
+      await queryClient.invalidateQueries({queryKey});
+      return;
+    }
+
+    if (current.pages.some(page => page.messages.some(item => item.id === message.id))) {
+      return;
+    }
+
+    const [firstPage, ...restPages] = current.pages;
+
+    if (!firstPage) {
+      await queryClient.invalidateQueries({queryKey});
+      return;
+    }
+
+    queryClient.setQueryData<InfiniteData<MessagesPage>>(queryKey, {
+      ...current,
+      pages: [{...firstPage, messages: [message, ...firstPage.messages]}, ...restPages],
+    });
   }
 
   private async updateMessage(
@@ -419,7 +438,8 @@ export class MessageOutbox {
     await this.runMutation(async () => {
       const updatedAt = this.now();
 
-      this.messages = this.messages.map(message =>
+      const previousMessages = this.messages;
+      const nextMessages: OutgoingMessage[] = this.messages.map(message =>
         message.clientMessageId === clientMessageId
           ? {
               ...message,
@@ -428,7 +448,16 @@ export class MessageOutbox {
             }
           : message,
       );
-      await this.persist();
+      this.messages = nextMessages;
+      try {
+        await this.persist();
+      } catch (error) {
+        if (this.messages === nextMessages) {
+          this.messages = previousMessages;
+          this.emit();
+        }
+        throw error;
+      }
       this.emit();
     });
   }
@@ -459,14 +488,45 @@ export class MessageOutbox {
         return;
       }
 
-      this.messages = this.messages.map(message =>
+      const previousMessages = this.messages;
+      const nextMessages: OutgoingMessage[] = this.messages.map(message =>
         message.status === 'sending'
           ? {...message, status: 'queued', updatedAt: this.now()}
           : message,
       );
-      await this.persist();
+      this.messages = nextMessages;
+      try {
+        await this.persist();
+      } catch (error) {
+        if (this.messages === nextMessages) {
+          this.messages = previousMessages;
+          this.emit();
+        }
+        throw error;
+      }
       this.emit();
     });
+  }
+
+  private scheduleRetryDrain(): void {
+    if (!this.started || this.ownerId === null || this.retryTimer !== null) {
+      return;
+    }
+
+    const lifecycleGeneration = this.lifecycleGeneration;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      if (this.isCurrentLifecycle(lifecycleGeneration)) {
+        this.requestDrain();
+      }
+    }, this.retryDelayMs);
+  }
+
+  private clearRetryTimer(): void {
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
   }
 
   private async persist(): Promise<void> {
@@ -532,6 +592,14 @@ export class MessageOutbox {
 
   private isCurrentLifecycle(lifecycleGeneration: number): boolean {
     return this.started && this.lifecycleGeneration === lifecycleGeneration;
+  }
+
+  private requestDrain(): void {
+    void this.drain().catch(() => {
+      if (this.started) {
+        this.scheduleRetryDrain();
+      }
+    });
   }
 
   private emit(): void {
