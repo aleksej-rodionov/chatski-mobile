@@ -1,5 +1,5 @@
 import {QueryClient, QueryClientProvider, useQuery} from '@tanstack/react-query';
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {Stack} from 'expo-router/stack';
 
 import {messageOutbox} from '@/conversations';
@@ -32,17 +32,34 @@ export default function AppLayout() {
 }
 
 export function MessageOutboxOwnerController() {
-  const profile = useQuery({
+  const refetchedProfileForOpenStatusRef = useRef(false);
+  const {data, isFetching, refetch} = useQuery({
     queryKey: ['users', 'me'],
     queryFn: ({signal}) => usersApi.getCurrent(signal),
   });
-  const ownerId = profile.data?.user.id;
+  const ownerId = data?.user.id;
 
   useEffect(() => {
     if (ownerId !== undefined) {
       void messageOutbox.setOwner(ownerId);
     }
   }, [ownerId]);
+
+  useEffect(
+    () =>
+      realtimeConnection.subscribeStatus(status => {
+        if (status !== 'open') {
+          refetchedProfileForOpenStatusRef.current = false;
+          return;
+        }
+
+        if (ownerId === undefined && !isFetching && !refetchedProfileForOpenStatusRef.current) {
+          refetchedProfileForOpenStatusRef.current = true;
+          void refetch();
+        }
+      }),
+    [isFetching, ownerId, refetch],
+  );
 
   return null;
 }

@@ -1,8 +1,9 @@
 import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
-import {render, waitFor} from '@testing-library/react-native';
+import {act, render, waitFor} from '@testing-library/react-native';
 import type {PropsWithChildren} from 'react';
 
 import {messageOutbox} from '@/conversations';
+import {realtimeConnection, type RealtimeConnectionStatus} from '@/realtime';
 import {usersApi} from '@/users';
 
 import {MessageOutboxOwnerController} from './_layout';
@@ -33,6 +34,47 @@ describe('<MessageOutboxOwnerController />', () => {
 
     render(<MessageOutboxOwnerController />, {wrapper});
 
+    await waitFor(() => expect(setOwner).toHaveBeenCalledWith(user.id));
+  });
+
+  it('refetches the profile on reconnect when owner hydration has no user yet', async () => {
+    let statusListener: ((status: RealtimeConnectionStatus) => void) | null = null;
+    jest.spyOn(realtimeConnection, 'subscribeStatus').mockImplementation(listener => {
+      statusListener = listener;
+      return jest.fn();
+    });
+    jest
+      .spyOn(usersApi, 'getCurrent')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({user});
+    const setOwner = jest.spyOn(messageOutbox, 'setOwner').mockResolvedValue();
+
+    render(<MessageOutboxOwnerController />, {wrapper});
+
+    await waitFor(() => expect(usersApi.getCurrent).toHaveBeenCalledTimes(1));
+    const emitStatus = statusListener as unknown as (status: RealtimeConnectionStatus) => void;
+    await act(async () => {
+      emitStatus('open');
+    });
+
+    await waitFor(() => expect(usersApi.getCurrent).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(setOwner).toHaveBeenCalledWith(user.id));
+  });
+
+  it('refetches the profile once when realtime is already open after an initial miss', async () => {
+    jest.spyOn(realtimeConnection, 'subscribeStatus').mockImplementation(listener => {
+      listener('open');
+      return jest.fn();
+    });
+    jest
+      .spyOn(usersApi, 'getCurrent')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({user});
+    const setOwner = jest.spyOn(messageOutbox, 'setOwner').mockResolvedValue();
+
+    render(<MessageOutboxOwnerController />, {wrapper});
+
+    await waitFor(() => expect(usersApi.getCurrent).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(setOwner).toHaveBeenCalledWith(user.id));
   });
 });

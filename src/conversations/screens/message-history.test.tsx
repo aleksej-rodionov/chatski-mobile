@@ -1,11 +1,12 @@
 import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
-import {fireEvent, render, screen, waitFor} from '@testing-library/react-native';
+import {act, fireEvent, render, screen, waitFor} from '@testing-library/react-native';
 import type {PropsWithChildren} from 'react';
 
 import type {Message, MessageCursor} from '@/domain';
 import {usersApi} from '@/users';
 
 import {conversationsApi} from '../conversations-api';
+import type {OutgoingMessage} from '../message-outbox-storage';
 import {useConversationOutbox} from '../use-message-outbox';
 import {MessageHistoryScreen} from './message-history';
 
@@ -39,6 +40,20 @@ function createMessage(overrides: Partial<Message> = {}): Message {
     id: '1df57c3f-4382-45c8-811b-49090a2c409b',
     sender,
     senderId: sender.id,
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+    ...overrides,
+  };
+}
+
+function createOutgoingMessage(overrides: Partial<OutgoingMessage> = {}): OutgoingMessage {
+  return {
+    attemptCount: 0,
+    clientMessageId: '066fd745-b52c-4220-a496-7851cbdf5043',
+    content: 'Hello there',
+    conversationId,
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    ownerId: sender.id,
+    status: 'queued',
     updatedAt: new Date('2026-01-01T00:00:00.000Z'),
     ...overrides,
   };
@@ -159,7 +174,7 @@ describe('<MessageHistoryScreen />', () => {
       messages: [],
       nextCursor: null,
     });
-    const sendMessage = jest.fn();
+    const sendMessage = jest.fn().mockResolvedValue(createOutgoingMessage());
     jest.mocked(useConversationOutbox).mockReturnValue({
       messages: [],
       retryMessage: jest.fn(),
@@ -174,9 +189,110 @@ describe('<MessageHistoryScreen />', () => {
         false,
       ),
     );
-    fireEvent.press(screen.getByRole('button', {name: 'Send'}));
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', {name: 'Send'}));
+    });
 
     await waitFor(() => expect(sendMessage).toHaveBeenCalledWith('Hi there'));
+    await waitFor(() => expect(screen.getByDisplayValue('')).toBeOnTheScreen());
+  });
+
+  it('ignores duplicate send presses while enqueue is pending', async () => {
+    jest.spyOn(conversationsApi, 'listMessages').mockResolvedValue({
+      messages: [],
+      nextCursor: null,
+    });
+    const sendMessage = jest.fn(() => {
+      fireEvent.press(screen.getByRole('button', {name: 'Send'}));
+      return Promise.resolve(createOutgoingMessage());
+    });
+    jest.mocked(useConversationOutbox).mockReturnValue({
+      messages: [],
+      retryMessage: jest.fn(),
+      sendMessage,
+    });
+
+    await render(<MessageHistoryScreen conversationId={conversationId} />, {wrapper});
+    await screen.findByText('No messages yet.');
+    fireEvent.changeText(await screen.findByLabelText('Message'), 'Hi there');
+    await waitFor(() =>
+      expect(screen.getByRole('button', {name: 'Send'}).props.accessibilityState?.disabled).toBe(
+        false,
+      ),
+    );
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', {name: 'Send'}));
+    });
+
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.getByDisplayValue('')).toBeOnTheScreen());
+  });
+
+  it('preserves draft edits made while enqueue is pending', async () => {
+    jest.spyOn(conversationsApi, 'listMessages').mockResolvedValue({
+      messages: [],
+      nextCursor: null,
+    });
+    const sendMessage = jest.fn(() => {
+      fireEvent.changeText(screen.getByLabelText('Message'), 'Second');
+      return Promise.resolve(createOutgoingMessage());
+    });
+    jest.mocked(useConversationOutbox).mockReturnValue({
+      messages: [],
+      retryMessage: jest.fn(),
+      sendMessage,
+    });
+
+    await render(<MessageHistoryScreen conversationId={conversationId} />, {wrapper});
+    await screen.findByText('No messages yet.');
+    fireEvent.changeText(await screen.findByLabelText('Message'), 'First');
+    await waitFor(() =>
+      expect(screen.getByRole('button', {name: 'Send'}).props.accessibilityState?.disabled).toBe(
+        false,
+      ),
+    );
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', {name: 'Send'}));
+    });
+
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledWith('First'));
+    expect(await screen.findByDisplayValue('Second')).toBeOnTheScreen();
+    await waitFor(() =>
+      expect(screen.getByRole('button', {name: 'Send'}).props.accessibilityState?.disabled).toBe(
+        false,
+      ),
+    );
+  });
+
+  it('preserves whitespace-only draft edits made while enqueue is pending', async () => {
+    jest.spyOn(conversationsApi, 'listMessages').mockResolvedValue({
+      messages: [],
+      nextCursor: null,
+    });
+    const sendMessage = jest.fn(() => {
+      fireEvent.changeText(screen.getByLabelText('Message'), 'First ');
+      return Promise.resolve(createOutgoingMessage());
+    });
+    jest.mocked(useConversationOutbox).mockReturnValue({
+      messages: [],
+      retryMessage: jest.fn(),
+      sendMessage,
+    });
+
+    await render(<MessageHistoryScreen conversationId={conversationId} />, {wrapper});
+    await screen.findByText('No messages yet.');
+    fireEvent.changeText(await screen.findByLabelText('Message'), 'First');
+    await waitFor(() =>
+      expect(screen.getByRole('button', {name: 'Send'}).props.accessibilityState?.disabled).toBe(
+        false,
+      ),
+    );
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', {name: 'Send'}));
+    });
+
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledWith('First'));
+    expect(await screen.findByDisplayValue('First ')).toBeOnTheScreen();
   });
 
   it('keeps the draft visible when durable enqueue fails', async () => {
@@ -198,7 +314,9 @@ describe('<MessageHistoryScreen />', () => {
         false,
       ),
     );
-    fireEvent.press(screen.getByRole('button', {name: 'Send'}));
+    await act(async () => {
+      fireEvent.press(screen.getByRole('button', {name: 'Send'}));
+    });
 
     expect(await screen.findByDisplayValue('Do not lose me')).toBeOnTheScreen();
     expect(await screen.findByText('Could not save the message. Try again.')).toBeOnTheScreen();

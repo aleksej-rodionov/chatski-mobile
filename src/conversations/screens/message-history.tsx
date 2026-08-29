@@ -1,5 +1,5 @@
 import {useInfiniteQuery, useQuery, type InfiniteData} from '@tanstack/react-query';
-import {useMemo, useState} from 'react';
+import {useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -53,6 +53,8 @@ function sortVisibleMessages(messages: VisibleMessage[]) {
 export function MessageHistoryScreen({conversationId}: {conversationId: string}) {
   const [draft, setDraft] = useState('');
   const [sendError, setSendError] = useState<string | null>(null);
+  const [isSendingDraft, setIsSendingDraft] = useState(false);
+  const isSendingDraftRef = useRef(false);
   const profile = useQuery({
     queryKey: ['users', 'me'],
     queryFn: ({signal}) => usersApi.getCurrent(signal),
@@ -103,19 +105,26 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
       : []),
   ]);
   const normalizedDraft = draft.trim();
-  const canSend = normalizedDraft.length > 0 && currentUser !== undefined;
+  const canSend = normalizedDraft.length > 0 && currentUser !== undefined && !isSendingDraft;
 
   async function sendDraft() {
-    if (!canSend) {
+    if (!canSend || isSendingDraftRef.current) {
       return;
     }
 
+    const submittedDraft = draft;
+    const submittedContent = normalizedDraft;
+    isSendingDraftRef.current = true;
+    setIsSendingDraft(true);
     try {
-      await outbox.sendMessage(normalizedDraft);
-      setDraft('');
+      await outbox.sendMessage(submittedContent);
+      setDraft(currentDraft => (currentDraft === submittedDraft ? '' : currentDraft));
       setSendError(null);
     } catch {
       setSendError('Could not save the message. Try again.');
+    } finally {
+      isSendingDraftRef.current = false;
+      setIsSendingDraft(false);
     }
   }
 
@@ -165,7 +174,7 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
               }
             }}
             error={sendError}
-            onSubmit={() => void sendDraft()}
+            onSubmit={sendDraft}
             value={draft}
           />
         </View>
@@ -196,7 +205,7 @@ function MessageComposer({
   error: string | null;
   isBootstrappingUser: boolean;
   onChangeText(value: string): void;
-  onSubmit(): void;
+  onSubmit(): Promise<void> | void;
   value: string;
 }) {
   return (

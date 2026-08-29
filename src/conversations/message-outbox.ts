@@ -362,10 +362,19 @@ export class MessageOutbox {
       }
 
       const retryable = retryableRestError(error);
-      await this.updateMessage(message.clientMessageId, {
+      const failurePatch = {
         lastError: error instanceof Error ? error.message : 'Could not send the message',
         status: retryable ? 'queued' : 'failed',
-      });
+      } satisfies Partial<Pick<OutgoingMessage, 'lastError' | 'status'>>;
+      try {
+        await this.updateMessage(message.clientMessageId, failurePatch);
+      } catch {
+        if (!this.isActiveOwner(message.ownerId)) {
+          return;
+        }
+
+        await this.updateMessageInMemory(message.clientMessageId, failurePatch);
+      }
       if (retryable) {
         this.scheduleRetryDrain(message.attemptCount + 1);
       }
@@ -503,6 +512,19 @@ export class MessageOutbox {
         }
         throw error;
       }
+      this.emit();
+    });
+  }
+
+  private async updateMessageInMemory(
+    clientMessageId: string,
+    patch: Partial<Pick<OutgoingMessage, 'attemptCount' | 'lastError' | 'status'>>,
+  ): Promise<void> {
+    await this.runMutation(async () => {
+      const updatedAt = this.now();
+      this.messages = this.messages.map(message =>
+        message.clientMessageId === clientMessageId ? {...message, ...patch, updatedAt} : message,
+      );
       this.emit();
     });
   }

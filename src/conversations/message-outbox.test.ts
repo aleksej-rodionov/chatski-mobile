@@ -344,6 +344,29 @@ describe('MessageOutbox', () => {
     expect(harness.outbox.snapshot()).toMatchObject([{status: 'queued'}]);
   });
 
+  it('keeps REST failures actionable when failure persistence fails', async () => {
+    const restSend = createDeferred<{message: Message}>();
+    const harness = createHarness({initialStatus: 'closed'});
+    harness.api.sendMessage.mockReturnValueOnce(restSend.promise);
+
+    await harness.outbox.start();
+    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
+    await flushPromises();
+
+    expect(harness.outbox.snapshot()).toMatchObject([{status: 'sending'}]);
+    harness.storage.save.mockRejectedValueOnce(new Error('storage unavailable'));
+    restSend.reject(
+      new RestClientError({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Try later',
+        status: 500,
+      }),
+    );
+    await flushPromises();
+
+    expect(harness.outbox.snapshot()).toMatchObject([{status: 'queued', lastError: 'Try later'}]);
+  });
+
   it('retries confirmed message cleanup when durable persistence fails', async () => {
     jest.useFakeTimers();
     try {
