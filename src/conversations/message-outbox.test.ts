@@ -344,20 +344,51 @@ describe('MessageOutbox', () => {
     expect(harness.outbox.snapshot()).toMatchObject([{status: 'queued'}]);
   });
 
-  it('rolls back confirmed message removal when durable persistence fails', async () => {
-    const harness = createHarness({initialStatus: 'open'});
+  it('retries confirmed message cleanup when durable persistence fails', async () => {
+    jest.useFakeTimers();
+    try {
+      const queryClient = new QueryClient();
+      const restSend = createDeferred<{message: Message}>();
+      const harness = createHarness({initialStatus: 'closed', retryDelayMs: 100});
+      harness.api.sendMessage.mockReturnValueOnce(restSend.promise);
+      queryClient.setQueryData(messageHistoryQueryKey(conversationId), {
+        pageParams: [null],
+        pages: [{messages: [], nextCursor: null}],
+      });
 
-    await harness.outbox.start();
-    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
-    await flushPromises();
+      await harness.outbox.start({queryClient});
+      await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
+      await flushPromises();
 
-    expect(harness.outbox.snapshot()).toMatchObject([{status: 'sending'}]);
-    harness.storage.save.mockRejectedValueOnce(new Error('storage unavailable'));
+      expect(harness.api.sendMessage).toHaveBeenCalledTimes(1);
+      expect(harness.outbox.snapshot()).toMatchObject([{status: 'sending'}]);
+      harness.storage.save.mockRejectedValueOnce(new Error('storage unavailable'));
 
-    await harness.emitEvent({message: createMessage(), type: 'message.created'});
-    await flushPromises();
+      restSend.resolve({message: createMessage()});
+      await flushPromises();
 
-    expect(harness.outbox.snapshot()).toMatchObject([{status: 'sending'}]);
+      expect(harness.api.sendMessage).toHaveBeenCalledTimes(1);
+      expect(harness.outbox.snapshot()).toMatchObject([{status: 'sending', lastError: undefined}]);
+      expect(queryClient.getQueryData(messageHistoryQueryKey(conversationId))).toMatchObject({
+        pages: [{messages: [expect.objectContaining({clientMessageId})]}],
+      });
+
+      harness.emitStatus('closed');
+      harness.emitStatus('open');
+      await flushPromises();
+
+      expect(harness.api.sendMessage).toHaveBeenCalledTimes(1);
+      expect(harness.realtime.sendJson).not.toHaveBeenCalled();
+      expect(harness.outbox.snapshot()).toMatchObject([{status: 'sending'}]);
+
+      await jest.advanceTimersByTimeAsync(100);
+      expect(harness.outbox.snapshot()).toEqual([]);
+
+      queryClient.clear();
+      harness.outbox.stop();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('adds a confirmed message to the first cached history page', async () => {

@@ -45,6 +45,12 @@ type StartOptions = {
 };
 
 type TimerHandle = ReturnType<typeof setTimeout>;
+type PendingConfirmationCleanup = {
+  attemptCount: number;
+  lifecycleGeneration: number;
+  message: Message;
+  ownerId: string;
+};
 
 function defaultClientMessageId() {
   const randomUUID = globalThis.crypto?.randomUUID;
@@ -70,6 +76,8 @@ export class MessageOutbox {
   private readonly unsubscribeCallbacks: Unsubscribe[] = [];
   private drainRequested = false;
   private drainPromise: Promise<void> | null = null;
+  private readonly confirmationCleanups = new Map<string, PendingConfirmationCleanup>();
+  private readonly confirmationCleanupTimers = new Map<string, TimerHandle>();
   private lifecycleGeneration = 0;
   private messages: OutgoingMessage[] = [];
   private mutationPromise: Promise<void> = Promise.resolve();
@@ -140,6 +148,8 @@ export class MessageOutbox {
     this.drainPromise = null;
     this.drainRequested = false;
     this.clearRetryTimer();
+    this.clearConfirmationCleanupTimers();
+    this.confirmationCleanups.clear();
     this.mutationPromise = Promise.resolve();
     this.ownerId = null;
     this.messages = [];
@@ -400,8 +410,38 @@ export class MessageOutbox {
       return;
     }
 
-    await this.removeMessage(message.clientMessageId);
     void this.appendConfirmedMessage(message).catch(() => undefined);
+    await this.cleanupConfirmedMessage({
+      attemptCount: 1,
+      lifecycleGeneration: this.lifecycleGeneration,
+      message,
+      ownerId,
+    });
+  }
+
+  private async cleanupConfirmedMessage(cleanup: PendingConfirmationCleanup): Promise<void> {
+    if (!this.isCurrentLifecycle(cleanup.lifecycleGeneration) || this.ownerId !== cleanup.ownerId) {
+      return;
+    }
+
+    try {
+      await this.removeMessage(cleanup.message.clientMessageId, {
+        lifecycleGeneration: cleanup.lifecycleGeneration,
+        ownerId: cleanup.ownerId,
+      });
+      this.confirmationCleanups.delete(cleanup.message.clientMessageId);
+      this.clearConfirmationCleanupTimer(cleanup.message.clientMessageId);
+    } catch {
+      if (
+        !this.isCurrentLifecycle(cleanup.lifecycleGeneration) ||
+        this.ownerId !== cleanup.ownerId
+      ) {
+        return;
+      }
+
+      this.confirmationCleanups.set(cleanup.message.clientMessageId, cleanup);
+      this.scheduleConfirmationCleanup(cleanup);
+    }
   }
 
   private async appendConfirmedMessage(message: Message): Promise<void> {
@@ -467,10 +507,22 @@ export class MessageOutbox {
     });
   }
 
-  private async removeMessage(clientMessageId: string): Promise<void> {
+  private async removeMessage(
+    clientMessageId: string,
+    guard?: {lifecycleGeneration: number; ownerId: string},
+  ): Promise<void> {
     await this.runMutation(async () => {
+      if (
+        guard &&
+        (!this.isCurrentLifecycle(guard.lifecycleGeneration) || this.ownerId !== guard.ownerId)
+      ) {
+        return;
+      }
+
       const nextMessages = this.messages.filter(
-        message => message.clientMessageId !== clientMessageId,
+        message =>
+          message.clientMessageId !== clientMessageId ||
+          (guard !== undefined && message.ownerId !== guard.ownerId),
       );
 
       if (nextMessages.length === this.messages.length) {
@@ -498,13 +550,18 @@ export class MessageOutbox {
         return;
       }
 
-      if (!this.messages.some(message => message.status === 'sending')) {
+      if (
+        !this.messages.some(
+          message =>
+            message.status === 'sending' && !this.confirmationCleanups.has(message.clientMessageId),
+        )
+      ) {
         return;
       }
 
       const previousMessages = this.messages;
       const nextMessages: OutgoingMessage[] = this.messages.map(message =>
-        message.status === 'sending'
+        message.status === 'sending' && !this.confirmationCleanups.has(message.clientMessageId)
           ? {...message, status: 'queued', updatedAt: this.now()}
           : message,
       );
@@ -540,11 +597,51 @@ export class MessageOutbox {
     }, delayMs);
   }
 
+  private scheduleConfirmationCleanup(cleanup: PendingConfirmationCleanup): void {
+    if (this.confirmationCleanupTimers.has(cleanup.message.clientMessageId)) {
+      return;
+    }
+
+    const lifecycleGeneration = this.lifecycleGeneration;
+    const timer = setTimeout(() => {
+      this.confirmationCleanupTimers.delete(cleanup.message.clientMessageId);
+      if (!this.isCurrentLifecycle(lifecycleGeneration)) {
+        return;
+      }
+
+      const pending = this.confirmationCleanups.get(cleanup.message.clientMessageId);
+      if (!pending) {
+        return;
+      }
+
+      void this.cleanupConfirmedMessage({
+        ...pending,
+        attemptCount: pending.attemptCount + 1,
+      });
+    }, this.retryDelayForAttempt(cleanup.attemptCount));
+    this.confirmationCleanupTimers.set(cleanup.message.clientMessageId, timer);
+  }
+
   private clearRetryTimer(): void {
     if (this.retryTimer !== null) {
       clearTimeout(this.retryTimer);
       this.retryTimer = null;
     }
+  }
+
+  private clearConfirmationCleanupTimer(clientMessageId: string): void {
+    const timer = this.confirmationCleanupTimers.get(clientMessageId);
+    if (timer === undefined) {
+      return;
+    }
+
+    clearTimeout(timer);
+    this.confirmationCleanupTimers.delete(clientMessageId);
+  }
+
+  private clearConfirmationCleanupTimers(): void {
+    this.confirmationCleanupTimers.forEach(timer => clearTimeout(timer));
+    this.confirmationCleanupTimers.clear();
   }
 
   private async persist(): Promise<void> {
