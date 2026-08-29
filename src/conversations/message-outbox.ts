@@ -36,6 +36,7 @@ type MessageOutboxOptions = {
   now?: () => Date;
   realtime?: Realtime;
   retryDelayMs?: number;
+  retryMaxDelayMs?: number;
   storage?: OutboxStorage;
 };
 
@@ -84,6 +85,7 @@ export class MessageOutbox {
     now = () => new Date(),
     realtime = realtimeConnection,
     retryDelayMs = 1000,
+    retryMaxDelayMs = 30000,
     storage = new MessageOutboxStorage(),
   }: MessageOutboxOptions = {}) {
     this.api = api;
@@ -91,6 +93,7 @@ export class MessageOutbox {
     this.now = now;
     this.realtime = realtime;
     this.retryDelayMs = retryDelayMs;
+    this.retryMaxDelayMs = retryMaxDelayMs;
     this.storage = storage;
   }
 
@@ -99,6 +102,7 @@ export class MessageOutbox {
   private readonly now: () => Date;
   private readonly realtime: Realtime;
   private readonly retryDelayMs: number;
+  private readonly retryMaxDelayMs: number;
   private readonly storage: OutboxStorage;
 
   async start({queryClient}: StartOptions = {}): Promise<void> {
@@ -112,13 +116,14 @@ export class MessageOutbox {
     const lifecycleGeneration = this.lifecycleGeneration;
     this.queryClient = queryClient ?? null;
     this.unsubscribeCallbacks.push(
-      this.realtime.subscribe(event => void this.handleRealtimeEvent(event)),
+      this.realtime.subscribe(event => void this.handleRealtimeEvent(event).catch(() => undefined)),
       this.realtime.subscribeStatus(status => {
         this.realtimeStatus = status;
         if (status === 'open') {
+          this.clearRetryTimer();
           this.requestDrain();
         } else {
-          void this.requeueSendingMessages(lifecycleGeneration);
+          void this.requeueSendingMessages(lifecycleGeneration).catch(() => undefined);
         }
       }),
     );
@@ -352,7 +357,7 @@ export class MessageOutbox {
         status: retryable ? 'queued' : 'failed',
       });
       if (retryable) {
-        this.scheduleRetryDrain();
+        this.scheduleRetryDrain(message.attemptCount + 1);
       }
     }
   }
@@ -472,8 +477,17 @@ export class MessageOutbox {
         return;
       }
 
+      const previousMessages = this.messages;
       this.messages = nextMessages;
-      await this.persist();
+      try {
+        await this.persist();
+      } catch (error) {
+        if (this.messages === nextMessages) {
+          this.messages = previousMessages;
+          this.emit();
+        }
+        throw error;
+      }
       this.emit();
     });
   }
@@ -505,21 +519,25 @@ export class MessageOutbox {
         throw error;
       }
       this.emit();
+      if (this.isCurrentLifecycle(lifecycleGeneration) && this.realtimeStatus === 'open') {
+        this.requestDrain();
+      }
     });
   }
 
-  private scheduleRetryDrain(): void {
+  private scheduleRetryDrain(attemptCount = 1): void {
     if (!this.started || this.ownerId === null || this.retryTimer !== null) {
       return;
     }
 
     const lifecycleGeneration = this.lifecycleGeneration;
+    const delayMs = this.retryDelayForAttempt(attemptCount);
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       if (this.isCurrentLifecycle(lifecycleGeneration)) {
         this.requestDrain();
       }
-    }, this.retryDelayMs);
+    }, delayMs);
   }
 
   private clearRetryTimer(): void {
@@ -592,6 +610,13 @@ export class MessageOutbox {
 
   private isCurrentLifecycle(lifecycleGeneration: number): boolean {
     return this.started && this.lifecycleGeneration === lifecycleGeneration;
+  }
+
+  private retryDelayForAttempt(attemptCount: number): number {
+    const exponent = Math.max(0, attemptCount - 1);
+    const multiplier = 2 ** Math.min(exponent, 10);
+
+    return Math.min(this.retryDelayMs * multiplier, this.retryMaxDelayMs);
   }
 
   private requestDrain(): void {

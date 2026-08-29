@@ -76,19 +76,21 @@ function createOutgoingMessage(overrides: Partial<OutgoingMessage> = {}): Outgoi
 
 function createHarness({
   initialStatus = 'closed',
+  retryMaxDelayMs,
   retryDelayMs,
   storageMessages = [],
 }: {
   initialStatus?: RealtimeConnectionStatus;
+  retryMaxDelayMs?: number;
   retryDelayMs?: number;
   storageMessages?: OutgoingMessage[];
 } = {}) {
-  let eventListener: ((event: RealtimeEvent) => void) | null = null;
+  let eventListener: ((event: RealtimeEvent) => Promise<void> | void) | null = null;
   let statusListener: ((status: RealtimeConnectionStatus) => void) | null = null;
   const api = {sendMessage: jest.fn(async () => ({message: createMessage()}))};
   const realtime = {
     sendJson: jest.fn(() => true),
-    subscribe: jest.fn((listener: (event: RealtimeEvent) => void) => {
+    subscribe: jest.fn((listener: (event: RealtimeEvent) => Promise<void> | void) => {
       eventListener = listener;
       return jest.fn();
     }),
@@ -107,13 +109,14 @@ function createHarness({
       clientMessageIds[clientMessageIdIndex++] ?? '323f3485-2788-4e3f-84c3-113b16405f6f',
     now: () => new Date('2026-01-01T00:00:00.000Z'),
     realtime,
+    retryMaxDelayMs,
     retryDelayMs,
     storage,
   });
 
   return {
     api,
-    emitEvent: (event: RealtimeEvent) => eventListener?.(event),
+    emitEvent: (event: RealtimeEvent) => eventListener?.(event) ?? Promise.resolve(),
     emitStatus: (status: RealtimeConnectionStatus) => statusListener?.(status),
     outbox,
     realtime,
@@ -278,6 +281,49 @@ describe('MessageOutbox', () => {
     expect(harness.outbox.snapshot()).toEqual([]);
   });
 
+  it('backs off persistent retryable REST failures', async () => {
+    jest.useFakeTimers();
+    try {
+      const harness = createHarness({
+        initialStatus: 'closed',
+        retryDelayMs: 100,
+        retryMaxDelayMs: 250,
+      });
+      harness.api.sendMessage.mockRejectedValue(
+        new RestClientError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Try later',
+          status: 500,
+        }),
+      );
+
+      await harness.outbox.start();
+      await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
+      await flushPromises();
+
+      expect(harness.api.sendMessage).toHaveBeenCalledTimes(1);
+
+      await jest.advanceTimersByTimeAsync(99);
+      expect(harness.api.sendMessage).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(harness.api.sendMessage).toHaveBeenCalledTimes(2);
+
+      await jest.advanceTimersByTimeAsync(199);
+      expect(harness.api.sendMessage).toHaveBeenCalledTimes(2);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(harness.api.sendMessage).toHaveBeenCalledTimes(3);
+
+      await jest.advanceTimersByTimeAsync(249);
+      expect(harness.api.sendMessage).toHaveBeenCalledTimes(3);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(harness.api.sendMessage).toHaveBeenCalledTimes(4);
+
+      harness.outbox.stop();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('rolls back status updates when durable persistence fails', async () => {
     const harness = createHarness({initialStatus: 'open'});
 
@@ -296,6 +342,22 @@ describe('MessageOutbox', () => {
 
     expect(harness.realtime.sendJson).not.toHaveBeenCalled();
     expect(harness.outbox.snapshot()).toMatchObject([{status: 'queued'}]);
+  });
+
+  it('rolls back confirmed message removal when durable persistence fails', async () => {
+    const harness = createHarness({initialStatus: 'open'});
+
+    await harness.outbox.start();
+    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
+    await flushPromises();
+
+    expect(harness.outbox.snapshot()).toMatchObject([{status: 'sending'}]);
+    harness.storage.save.mockRejectedValueOnce(new Error('storage unavailable'));
+
+    await harness.emitEvent({message: createMessage(), type: 'message.created'});
+    await flushPromises();
+
+    expect(harness.outbox.snapshot()).toMatchObject([{status: 'sending'}]);
   });
 
   it('adds a confirmed message to the first cached history page', async () => {
@@ -363,6 +425,21 @@ describe('MessageOutbox', () => {
     await flushPromises();
 
     expect(harness.realtime.sendJson).toHaveBeenCalledTimes(2);
+  });
+
+  it('drains after a close-path requeue completes during a fast reconnect', async () => {
+    const harness = createHarness({initialStatus: 'open'});
+
+    await harness.outbox.start();
+    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
+    await flushPromises();
+
+    expect(harness.outbox.snapshot()).toMatchObject([{status: 'sending'}]);
+    harness.emitStatus('closed');
+    harness.emitStatus('open');
+    await flushPromises();
+
+    await waitFor(() => expect(harness.realtime.sendJson).toHaveBeenCalledTimes(2));
   });
 
   it('runs another drain when a message is enqueued during an active REST fallback', async () => {
