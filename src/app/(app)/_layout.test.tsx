@@ -78,6 +78,50 @@ describe('<MessageOutboxOwnerController />', () => {
     await waitFor(() => expect(setOwner).toHaveBeenCalledWith(user.id));
   });
 
+  it('retries a failed profile refetch while realtime remains open', async () => {
+    let rejectOpenStateRefetch!: (reason?: unknown) => void;
+    const openStateRefetch = new Promise<never>((_resolve, reject) => {
+      rejectOpenStateRefetch = reject;
+    });
+    jest.spyOn(realtimeConnection, 'subscribeStatus').mockImplementation(listener => {
+      listener('open');
+      return jest.fn();
+    });
+    jest
+      .spyOn(usersApi, 'getCurrent')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockReturnValueOnce(openStateRefetch)
+      .mockResolvedValueOnce({user});
+    const setOwner = jest.spyOn(messageOutbox, 'setOwner').mockResolvedValue();
+
+    render(<MessageOutboxOwnerController profileRefetchRetryDelayMs={1} />, {wrapper});
+
+    await waitFor(() => expect(usersApi.getCurrent).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      rejectOpenStateRefetch(new Error('temporarily unavailable'));
+    });
+
+    await waitFor(() => expect(usersApi.getCurrent).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(setOwner).toHaveBeenCalledWith(user.id));
+  });
+
+  it('retries profile hydration while realtime remains closed', async () => {
+    jest.spyOn(realtimeConnection, 'subscribeStatus').mockImplementation(listener => {
+      listener('closed');
+      return jest.fn();
+    });
+    jest
+      .spyOn(usersApi, 'getCurrent')
+      .mockRejectedValueOnce(new Error('temporarily unavailable'))
+      .mockResolvedValueOnce({user});
+    const setOwner = jest.spyOn(messageOutbox, 'setOwner').mockResolvedValue();
+
+    render(<MessageOutboxOwnerController profileRefetchRetryDelayMs={1} />, {wrapper});
+
+    await waitFor(() => expect(usersApi.getCurrent).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(setOwner).toHaveBeenCalledWith(user.id));
+  });
+
   it('retries owner hydration when the outbox storage load fails', async () => {
     jest.useFakeTimers();
     try {
@@ -89,9 +133,13 @@ describe('<MessageOutboxOwnerController />', () => {
 
       render(<MessageOutboxOwnerController />, {wrapper});
 
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(0);
+      });
+
       await waitFor(() => expect(setOwner).toHaveBeenCalledTimes(1));
       await act(async () => {
-        jest.advanceTimersByTime(1000);
+        await jest.advanceTimersByTimeAsync(1000);
       });
 
       await waitFor(() => expect(setOwner).toHaveBeenCalledTimes(2));

@@ -3,11 +3,13 @@ import {useEffect, useRef, useState} from 'react';
 import {Stack} from 'expo-router/stack';
 
 import {messageOutbox} from '@/conversations';
-import {realtimeConnection} from '@/realtime';
+import {realtimeConnection, type RealtimeConnectionStatus} from '@/realtime';
 import {usersApi} from '@/users';
 
 const OWNER_HYDRATION_RETRY_DELAY_MS = 1000;
 const OWNER_HYDRATION_RETRY_MAX_DELAY_MS = 30000;
+const PROFILE_REFETCH_RETRY_DELAY_MS = 1000;
+const PROFILE_REFETCH_RETRY_MAX_DELAY_MS = 30000;
 
 export default function AppLayout() {
   const [queryClient] = useState(() => new QueryClient());
@@ -34,9 +36,12 @@ export default function AppLayout() {
   );
 }
 
-export function MessageOutboxOwnerController() {
-  const refetchedProfileForOpenStatusRef = useRef(false);
-  const {data, isFetching, refetch} = useQuery({
+export function MessageOutboxOwnerController({
+  profileRefetchRetryDelayMs = PROFILE_REFETCH_RETRY_DELAY_MS,
+}: {profileRefetchRetryDelayMs?: number} = {}) {
+  const profileRefetchAttemptRef = useRef(0);
+  const [realtimeStatus, setRealtimeStatus] = useState<RealtimeConnectionStatus>('paused');
+  const {data, isError, isFetching, refetch} = useQuery({
     queryKey: ['users', 'me'],
     queryFn: ({signal}) => usersApi.getCurrent(signal),
   });
@@ -88,21 +93,33 @@ export function MessageOutboxOwnerController() {
     };
   }, [ownerId]);
 
-  useEffect(
-    () =>
-      realtimeConnection.subscribeStatus(status => {
-        if (status !== 'open') {
-          refetchedProfileForOpenStatusRef.current = false;
-          return;
-        }
+  useEffect(() => realtimeConnection.subscribeStatus(setRealtimeStatus), []);
 
-        if (ownerId === undefined && !isFetching && !refetchedProfileForOpenStatusRef.current) {
-          refetchedProfileForOpenStatusRef.current = true;
-          void refetch();
-        }
-      }),
-    [isFetching, ownerId, refetch],
-  );
+  useEffect(() => {
+    if (ownerId !== undefined) {
+      profileRefetchAttemptRef.current = 0;
+      return;
+    }
+
+    if (isFetching || !isError || realtimeStatus === 'offline' || realtimeStatus === 'paused') {
+      return;
+    }
+
+    const attemptCount = profileRefetchAttemptRef.current;
+    const delayMs =
+      attemptCount === 0
+        ? 0
+        : Math.min(
+            profileRefetchRetryDelayMs * 2 ** Math.min(attemptCount - 1, 10),
+            PROFILE_REFETCH_RETRY_MAX_DELAY_MS,
+          );
+    const retryTimer = setTimeout(() => {
+      profileRefetchAttemptRef.current += 1;
+      void refetch();
+    }, delayMs);
+
+    return () => clearTimeout(retryTimer);
+  }, [isError, isFetching, ownerId, profileRefetchRetryDelayMs, realtimeStatus, refetch]);
 
   return null;
 }

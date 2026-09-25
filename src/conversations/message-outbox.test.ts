@@ -386,6 +386,34 @@ describe('MessageOutbox', () => {
     await waitFor(() => expect(harness.outbox.snapshot()).toEqual([]));
   });
 
+  it('does not send a stale message after restarting for the same owner', async () => {
+    const pendingSendingSave = createDeferred<void>();
+    const harness = createHarness({
+      initialStatus: 'closed',
+      storageMessages: [createOutgoingMessage()],
+    });
+    harness.storage.save
+      .mockImplementationOnce(async (savedOwnerId, messages) => {
+        harness.storage.saveOwnerIds.push(savedOwnerId);
+        harness.storage.messages = messages;
+      })
+      .mockImplementationOnce(() => pendingSendingSave.promise);
+
+    await harness.outbox.start();
+    await harness.outbox.setOwner(ownerId);
+    await waitFor(() => expect(harness.storage.save).toHaveBeenCalledTimes(2));
+
+    harness.outbox.stop();
+    harness.storage.load.mockResolvedValueOnce([]);
+    await harness.outbox.start();
+    await harness.outbox.setOwner(ownerId);
+
+    pendingSendingSave.resolve();
+    await flushPromises();
+
+    expect(harness.api.sendMessage).not.toHaveBeenCalled();
+  });
+
   it('pauses retry drains while offline and resumes when reconnecting', async () => {
     jest.useFakeTimers();
     try {

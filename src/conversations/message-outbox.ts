@@ -325,6 +325,7 @@ export class MessageOutbox {
 
   private async drainOnce(): Promise<void> {
     const ownerId = this.ownerId;
+    const lifecycleGeneration = this.lifecycleGeneration;
 
     if (ownerId === null || !this.canDrainWithCurrentRealtimeStatus()) {
       return;
@@ -339,22 +340,28 @@ export class MessageOutbox {
         continue;
       }
 
-      await this.send(message);
+      await this.send(message, lifecycleGeneration);
     }
   }
 
-  private async send(message: OutgoingMessage): Promise<void> {
-    if (!this.isActiveOwner(message.ownerId)) {
+  private async send(message: OutgoingMessage, lifecycleGeneration: number): Promise<void> {
+    const guard = {lifecycleGeneration, ownerId: message.ownerId};
+
+    if (!this.matchesLifecycleGuard(guard)) {
       return;
     }
 
-    await this.updateMessage(message.clientMessageId, {
-      attemptCount: message.attemptCount + 1,
-      lastError: undefined,
-      status: 'sending',
-    });
+    await this.updateMessage(
+      message.clientMessageId,
+      {
+        attemptCount: message.attemptCount + 1,
+        lastError: undefined,
+        status: 'sending',
+      },
+      guard,
+    );
 
-    if (!this.isActiveOwner(message.ownerId)) {
+    if (!this.matchesLifecycleGuard(guard)) {
       return;
     }
 
