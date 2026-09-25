@@ -38,6 +38,7 @@ type MessageOutboxOptions = {
   retryDelayMs?: number;
   retryMaxDelayMs?: number;
   storage?: OutboxStorage;
+  websocketConfirmationTimeoutMs?: number;
 };
 
 type StartOptions = {
@@ -86,6 +87,8 @@ export class MessageOutbox {
   private realtimeStatus: RealtimeConnectionStatus = 'closed';
   private retryTimer: TimerHandle | null = null;
   private started = false;
+  private readonly websocketConfirmationTimers = new Map<string, TimerHandle>();
+  private readonly websocketTimedOutMessageIds = new Set<string>();
 
   constructor({
     api = conversationsApi,
@@ -95,6 +98,7 @@ export class MessageOutbox {
     retryDelayMs = 1000,
     retryMaxDelayMs = 30000,
     storage = new MessageOutboxStorage(),
+    websocketConfirmationTimeoutMs = 10000,
   }: MessageOutboxOptions = {}) {
     this.api = api;
     this.createClientMessageId = createClientMessageId;
@@ -103,6 +107,7 @@ export class MessageOutbox {
     this.retryDelayMs = retryDelayMs;
     this.retryMaxDelayMs = retryMaxDelayMs;
     this.storage = storage;
+    this.websocketConfirmationTimeoutMs = websocketConfirmationTimeoutMs;
   }
 
   private readonly api: ConversationsApi;
@@ -112,6 +117,7 @@ export class MessageOutbox {
   private readonly retryDelayMs: number;
   private readonly retryMaxDelayMs: number;
   private readonly storage: OutboxStorage;
+  private readonly websocketConfirmationTimeoutMs: number;
 
   async start({queryClient}: StartOptions = {}): Promise<void> {
     if (this.started) {
@@ -129,9 +135,11 @@ export class MessageOutbox {
         this.realtimeStatus = status;
         if (status === 'open') {
           this.clearRetryTimer();
-          this.requestDrain();
         } else {
           void this.requeueSendingMessages(lifecycleGeneration).catch(() => undefined);
+        }
+        if (this.canDrainWithCurrentRealtimeStatus()) {
+          this.requestDrain();
         }
       }),
     );
@@ -147,9 +155,7 @@ export class MessageOutbox {
     this.lifecycleGeneration += 1;
     this.drainPromise = null;
     this.drainRequested = false;
-    this.clearRetryTimer();
-    this.clearConfirmationCleanupTimers();
-    this.confirmationCleanups.clear();
+    this.clearOwnerScopedEphemeralState();
     this.mutationPromise = Promise.resolve();
     this.ownerId = null;
     this.messages = [];
@@ -182,13 +188,18 @@ export class MessageOutbox {
       }
 
       if (ownerId === null) {
+        this.clearOwnerScopedEphemeralState();
         this.ownerId = null;
         this.messages = [];
         this.emit();
         return;
       }
 
+      const previousOwnerId = this.ownerId;
       await this.hydrateOwner(ownerId, lifecycleGeneration);
+      if (previousOwnerId !== ownerId) {
+        this.clearOwnerScopedEphemeralState();
+      }
     });
 
     if (this.isCurrentLifecycle(lifecycleGeneration) && this.ownerId === ownerId) {
@@ -296,12 +307,12 @@ export class MessageOutbox {
   private async drainOnce(): Promise<void> {
     const ownerId = this.ownerId;
 
-    if (ownerId === null) {
+    if (ownerId === null || !this.canDrainWithCurrentRealtimeStatus()) {
       return;
     }
 
     for (const message of this.messages) {
-      if (!this.started || this.ownerId !== ownerId) {
+      if (!this.started || this.ownerId !== ownerId || !this.canDrainWithCurrentRealtimeStatus()) {
         return;
       }
 
@@ -328,7 +339,10 @@ export class MessageOutbox {
       return;
     }
 
-    if (this.realtimeStatus === 'open' && this.sendRealtime(message)) {
+    const shouldSkipRealtime = this.websocketTimedOutMessageIds.has(message.clientMessageId);
+    this.websocketTimedOutMessageIds.delete(message.clientMessageId);
+    if (!shouldSkipRealtime && this.realtimeStatus === 'open' && this.sendRealtime(message)) {
+      this.scheduleWebsocketConfirmationTimeout(message);
       return;
     }
 
@@ -409,6 +423,8 @@ export class MessageOutbox {
       );
 
       if (message !== undefined) {
+        this.clearWebsocketConfirmationTimer(message.clientMessageId);
+        this.websocketTimedOutMessageIds.delete(message.clientMessageId);
         await this.sendRest(message);
       }
     }
@@ -419,6 +435,7 @@ export class MessageOutbox {
       return;
     }
 
+    this.clearWebsocketSendTracking(message.clientMessageId);
     void this.appendConfirmedMessage(message).catch(() => undefined);
     await this.cleanupConfirmedMessage({
       attemptCount: 1,
@@ -587,6 +604,11 @@ export class MessageOutbox {
           ? {...message, status: 'queued', updatedAt: this.now()}
           : message,
       );
+      nextMessages.forEach(message => {
+        if (message.status === 'queued') {
+          this.clearWebsocketConfirmationTimer(message.clientMessageId);
+        }
+      });
       this.messages = nextMessages;
       try {
         await this.persist();
@@ -595,12 +617,16 @@ export class MessageOutbox {
           this.messages = previousMessages;
           this.emit();
         }
-        throw error;
+        if (!this.isCurrentLifecycle(lifecycleGeneration)) {
+          throw error;
+        }
+
+        this.messages = nextMessages;
       }
       this.emit();
       if (
         this.isCurrentLifecycle(lifecycleGeneration) &&
-        ['closed', 'connecting', 'open'].includes(this.realtimeStatus)
+        this.canDrainWithCurrentRealtimeStatus()
       ) {
         this.requestDrain();
       }
@@ -667,6 +693,100 @@ export class MessageOutbox {
   private clearConfirmationCleanupTimers(): void {
     this.confirmationCleanupTimers.forEach(timer => clearTimeout(timer));
     this.confirmationCleanupTimers.clear();
+  }
+
+  private scheduleWebsocketConfirmationTimeout(message: OutgoingMessage): void {
+    if (this.websocketConfirmationTimers.has(message.clientMessageId)) {
+      return;
+    }
+
+    const lifecycleGeneration = this.lifecycleGeneration;
+    const timer = setTimeout(() => {
+      this.websocketConfirmationTimers.delete(message.clientMessageId);
+      if (!this.isCurrentLifecycle(lifecycleGeneration) || !this.isActiveOwner(message.ownerId)) {
+        return;
+      }
+
+      void this.requeueTimedOutWebsocketMessage(message, lifecycleGeneration).catch(
+        () => undefined,
+      );
+    }, this.websocketConfirmationTimeoutMs);
+    this.websocketConfirmationTimers.set(message.clientMessageId, timer);
+  }
+
+  private async requeueTimedOutWebsocketMessage(
+    message: OutgoingMessage,
+    lifecycleGeneration: number,
+  ): Promise<void> {
+    await this.runMutation(async () => {
+      if (!this.isCurrentLifecycle(lifecycleGeneration) || !this.isActiveOwner(message.ownerId)) {
+        return;
+      }
+
+      const currentMessage = this.messages.find(
+        item =>
+          item.clientMessageId === message.clientMessageId &&
+          item.ownerId === message.ownerId &&
+          item.status === 'sending',
+      );
+      if (!currentMessage || this.confirmationCleanups.has(message.clientMessageId)) {
+        return;
+      }
+
+      const previousMessages = this.messages;
+      const nextMessages: OutgoingMessage[] = this.messages.map(item =>
+        item.clientMessageId === message.clientMessageId && item.ownerId === message.ownerId
+          ? {...item, status: 'queued', updatedAt: this.now()}
+          : item,
+      );
+      this.messages = nextMessages;
+      try {
+        await this.persist();
+      } catch (error) {
+        if (this.messages === nextMessages) {
+          this.messages = previousMessages;
+          this.emit();
+        }
+        if (!this.isCurrentLifecycle(lifecycleGeneration) || !this.isActiveOwner(message.ownerId)) {
+          throw error;
+        }
+
+        this.messages = nextMessages;
+      }
+      this.websocketTimedOutMessageIds.add(message.clientMessageId);
+      this.emit();
+      if (this.canDrainWithCurrentRealtimeStatus()) {
+        this.requestDrain();
+      }
+    });
+  }
+
+  private clearWebsocketConfirmationTimer(clientMessageId: string): void {
+    const timer = this.websocketConfirmationTimers.get(clientMessageId);
+    if (timer === undefined) {
+      return;
+    }
+
+    clearTimeout(timer);
+    this.websocketConfirmationTimers.delete(clientMessageId);
+  }
+
+  private clearWebsocketConfirmationTimers(): void {
+    this.websocketConfirmationTimers.forEach(timer => clearTimeout(timer));
+    this.websocketConfirmationTimers.clear();
+  }
+
+  private clearWebsocketSendTracking(clientMessageId: string): void {
+    this.clearWebsocketConfirmationTimer(clientMessageId);
+    this.websocketTimedOutMessageIds.delete(clientMessageId);
+  }
+
+  private clearOwnerScopedEphemeralState(): void {
+    this.clearRetryTimer();
+    this.clearConfirmationCleanupTimers();
+    this.clearWebsocketConfirmationTimers();
+    this.confirmationCleanups.clear();
+    this.websocketTimedOutMessageIds.clear();
   }
 
   private async persist(): Promise<void> {
@@ -739,6 +859,10 @@ export class MessageOutbox {
     const multiplier = 2 ** Math.min(exponent, 10);
 
     return Math.min(this.retryDelayMs * multiplier, this.retryMaxDelayMs);
+  }
+
+  private canDrainWithCurrentRealtimeStatus(): boolean {
+    return ['closed', 'connecting', 'open'].includes(this.realtimeStatus);
   }
 
   private requestDrain(): void {

@@ -79,11 +79,13 @@ function createHarness({
   retryMaxDelayMs,
   retryDelayMs,
   storageMessages = [],
+  websocketConfirmationTimeoutMs,
 }: {
   initialStatus?: RealtimeConnectionStatus;
   retryMaxDelayMs?: number;
   retryDelayMs?: number;
   storageMessages?: OutgoingMessage[];
+  websocketConfirmationTimeoutMs?: number;
 } = {}) {
   let eventListener: ((event: RealtimeEvent) => Promise<void> | void) | null = null;
   let statusListener: ((status: RealtimeConnectionStatus) => void) | null = null;
@@ -112,6 +114,7 @@ function createHarness({
     retryMaxDelayMs,
     retryDelayMs,
     storage,
+    websocketConfirmationTimeoutMs,
   });
 
   return {
@@ -279,6 +282,41 @@ describe('MessageOutbox', () => {
 
     await waitFor(() => expect(harness.api.sendMessage).toHaveBeenCalledTimes(2));
     expect(harness.outbox.snapshot()).toEqual([]);
+  });
+
+  it('pauses retry drains while offline and resumes when reconnecting', async () => {
+    jest.useFakeTimers();
+    try {
+      const harness = createHarness({initialStatus: 'closed', retryDelayMs: 100});
+      harness.api.sendMessage
+        .mockRejectedValueOnce(
+          new RestClientError({
+            code: 'INTERNAL_SERVER_ERROR',
+            message: 'Try later',
+            status: 500,
+          }),
+        )
+        .mockResolvedValueOnce({message: createMessage()});
+
+      await harness.outbox.start();
+      await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
+      await flushPromises();
+
+      expect(harness.api.sendMessage).toHaveBeenCalledTimes(1);
+      expect(harness.outbox.snapshot()).toMatchObject([{status: 'queued'}]);
+
+      harness.emitStatus('offline');
+      await jest.advanceTimersByTimeAsync(100);
+
+      expect(harness.api.sendMessage).toHaveBeenCalledTimes(1);
+
+      harness.emitStatus('connecting');
+
+      await waitFor(() => expect(harness.api.sendMessage).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(harness.outbox.snapshot()).toEqual([]));
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('backs off persistent retryable REST failures', async () => {
@@ -482,6 +520,84 @@ describe('MessageOutbox', () => {
     await waitFor(() => expect(harness.outbox.snapshot()).toEqual([]));
   });
 
+  it('keeps close-path requeues actionable when durable persistence fails', async () => {
+    const harness = createHarness({initialStatus: 'open'});
+
+    await harness.outbox.start();
+    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
+    await flushPromises();
+
+    harness.storage.save.mockRejectedValueOnce(new Error('storage unavailable'));
+    harness.emitStatus('closed');
+
+    await waitFor(() =>
+      expect(harness.api.sendMessage).toHaveBeenCalledWith({
+        clientMessageId,
+        content: 'Hello',
+        conversationId,
+      }),
+    );
+    await waitFor(() => expect(harness.outbox.snapshot()).toEqual([]));
+  });
+
+  it('falls back to REST when an accepted realtime send is not confirmed in time', async () => {
+    jest.useFakeTimers();
+    try {
+      const harness = createHarness({
+        initialStatus: 'open',
+        websocketConfirmationTimeoutMs: 1000,
+      });
+
+      await harness.outbox.start();
+      await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
+      await flushPromises();
+
+      expect(harness.realtime.sendJson).toHaveBeenCalledTimes(1);
+      expect(harness.api.sendMessage).not.toHaveBeenCalled();
+      expect(harness.outbox.snapshot()).toMatchObject([{status: 'sending'}]);
+
+      await jest.advanceTimersByTimeAsync(1000);
+      await flushPromises();
+
+      expect(harness.api.sendMessage).toHaveBeenCalledWith({
+        clientMessageId,
+        content: 'Hello',
+        conversationId,
+      });
+      expect(harness.realtime.sendJson).toHaveBeenCalledTimes(1);
+      expect(harness.outbox.snapshot()).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('keeps timed out realtime sends actionable when timeout requeue persistence fails', async () => {
+    jest.useFakeTimers();
+    try {
+      const harness = createHarness({
+        initialStatus: 'open',
+        websocketConfirmationTimeoutMs: 1000,
+      });
+
+      await harness.outbox.start();
+      await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
+      await flushPromises();
+
+      harness.storage.save.mockRejectedValueOnce(new Error('storage unavailable'));
+      await jest.advanceTimersByTimeAsync(1000);
+      await flushPromises();
+
+      expect(harness.api.sendMessage).toHaveBeenCalledWith({
+        clientMessageId,
+        content: 'Hello',
+        conversationId,
+      });
+      expect(harness.outbox.snapshot()).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('does not drain requeued realtime sends through REST while offline', async () => {
     const harness = createHarness({initialStatus: 'open'});
 
@@ -493,6 +609,46 @@ describe('MessageOutbox', () => {
 
     await waitFor(() => expect(harness.outbox.snapshot()).toMatchObject([{status: 'queued'}]));
     expect(harness.api.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('keeps newly enqueued messages queued while offline', async () => {
+    const harness = createHarness({initialStatus: 'offline'});
+
+    await harness.outbox.start();
+    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
+    await flushPromises();
+
+    expect(harness.realtime.sendJson).not.toHaveBeenCalled();
+    expect(harness.api.sendMessage).not.toHaveBeenCalled();
+    expect(harness.outbox.snapshot()).toMatchObject([{status: 'queued'}]);
+
+    harness.emitStatus('connecting');
+
+    await waitFor(() => expect(harness.api.sendMessage).toHaveBeenCalledTimes(1));
+    expect(harness.outbox.snapshot()).toEqual([]);
+  });
+
+  it('drains previously requeued sends through REST when WebSocket reconnection is attempted', async () => {
+    const harness = createHarness({initialStatus: 'open'});
+
+    await harness.outbox.start();
+    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
+    await flushPromises();
+
+    harness.emitStatus('offline');
+    await waitFor(() => expect(harness.outbox.snapshot()).toMatchObject([{status: 'queued'}]));
+    expect(harness.api.sendMessage).not.toHaveBeenCalled();
+
+    harness.emitStatus('connecting');
+
+    await waitFor(() =>
+      expect(harness.api.sendMessage).toHaveBeenCalledWith({
+        clientMessageId,
+        content: 'Hello',
+        conversationId,
+      }),
+    );
+    await waitFor(() => expect(harness.outbox.snapshot()).toEqual([]));
   });
 
   it('drains after a close-path requeue completes during a fast reconnect', async () => {
