@@ -18,11 +18,14 @@ type Realtime = {
 };
 
 type ConversationsApi = {
-  sendMessage(message: {
-    clientMessageId: string;
-    content: string;
-    conversationId: string;
-  }): Promise<{message: Message}>;
+  sendMessage(
+    message: {
+      clientMessageId: string;
+      content: string;
+      conversationId: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<{message: Message}>;
 };
 
 type OutboxStorage = {
@@ -35,6 +38,7 @@ type MessageOutboxOptions = {
   createClientMessageId?: () => string;
   now?: () => Date;
   realtime?: Realtime;
+  restRequestTimeoutMs?: number;
   retryDelayMs?: number;
   retryMaxDelayMs?: number;
   storage?: OutboxStorage;
@@ -46,6 +50,8 @@ type StartOptions = {
 };
 
 type TimerHandle = ReturnType<typeof setTimeout>;
+type LifecycleGuard = {lifecycleGeneration: number; ownerId: string};
+type PendingRestRequest = {controller: AbortController; timer: TimerHandle};
 type PendingConfirmationCleanup = {
   attemptCount: number;
   lifecycleGeneration: number;
@@ -72,6 +78,12 @@ function retryableRestError(error: unknown) {
   return error instanceof RestClientError && (error.status === null || error.status >= 500);
 }
 
+function isAbortError(error: unknown) {
+  return (
+    typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError'
+  );
+}
+
 export class MessageOutbox {
   private readonly listeners = new Set<Listener>();
   private readonly unsubscribeCallbacks: Unsubscribe[] = [];
@@ -85,6 +97,7 @@ export class MessageOutbox {
   private ownerId: string | null = null;
   private queryClient: QueryClient | null = null;
   private realtimeStatus: RealtimeConnectionStatus = 'closed';
+  private readonly restRequests = new Map<string, PendingRestRequest>();
   private retryTimer: TimerHandle | null = null;
   private started = false;
   private readonly websocketConfirmationTimers = new Map<string, TimerHandle>();
@@ -95,6 +108,7 @@ export class MessageOutbox {
     createClientMessageId = defaultClientMessageId,
     now = () => new Date(),
     realtime = realtimeConnection,
+    restRequestTimeoutMs = 15000,
     retryDelayMs = 1000,
     retryMaxDelayMs = 30000,
     storage = new MessageOutboxStorage(),
@@ -104,6 +118,7 @@ export class MessageOutbox {
     this.createClientMessageId = createClientMessageId;
     this.now = now;
     this.realtime = realtime;
+    this.restRequestTimeoutMs = restRequestTimeoutMs;
     this.retryDelayMs = retryDelayMs;
     this.retryMaxDelayMs = retryMaxDelayMs;
     this.storage = storage;
@@ -114,6 +129,7 @@ export class MessageOutbox {
   private readonly createClientMessageId: () => string;
   private readonly now: () => Date;
   private readonly realtime: Realtime;
+  private readonly restRequestTimeoutMs: number;
   private readonly retryDelayMs: number;
   private readonly retryMaxDelayMs: number;
   private readonly storage: OutboxStorage;
@@ -133,6 +149,9 @@ export class MessageOutbox {
       this.realtime.subscribe(event => void this.handleRealtimeEvent(event).catch(() => undefined)),
       this.realtime.subscribeStatus(status => {
         this.realtimeStatus = status;
+        if (status === 'offline' || status === 'paused') {
+          this.abortRestRequests();
+        }
         if (status === 'open') {
           this.clearRetryTimer();
         } else {
@@ -360,38 +379,51 @@ export class MessageOutbox {
   }
 
   private async sendRest(message: OutgoingMessage): Promise<void> {
-    try {
-      const {message: confirmedMessage} = await this.api.sendMessage({
-        clientMessageId: message.clientMessageId,
-        content: message.content,
-        conversationId: message.conversationId,
-      });
+    if (this.restRequests.has(message.clientMessageId)) {
+      return;
+    }
 
-      if (this.isActiveOwner(message.ownerId)) {
-        await this.confirmMessage(confirmedMessage, message.ownerId);
-      }
+    const lifecycleGeneration = this.lifecycleGeneration;
+    const guard = {lifecycleGeneration, ownerId: message.ownerId};
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.restRequestTimeoutMs);
+    this.restRequests.set(message.clientMessageId, {controller, timer});
+
+    try {
+      const {message: confirmedMessage} = await this.api.sendMessage(
+        {
+          clientMessageId: message.clientMessageId,
+          content: message.content,
+          conversationId: message.conversationId,
+        },
+        controller.signal,
+      );
+
+      await this.confirmMessage(confirmedMessage, message.ownerId, lifecycleGeneration);
     } catch (error) {
-      if (!this.isActiveOwner(message.ownerId)) {
+      if (!this.matchesLifecycleGuard(guard)) {
         return;
       }
 
-      const retryable = retryableRestError(error);
+      const retryable = isAbortError(error) || retryableRestError(error);
       const failurePatch = {
         lastError: error instanceof Error ? error.message : 'Could not send the message',
         status: retryable ? 'queued' : 'failed',
       } satisfies Partial<Pick<OutgoingMessage, 'lastError' | 'status'>>;
       try {
-        await this.updateMessage(message.clientMessageId, failurePatch);
+        await this.updateMessage(message.clientMessageId, failurePatch, guard);
       } catch {
-        if (!this.isActiveOwner(message.ownerId)) {
+        if (!this.matchesLifecycleGuard(guard)) {
           return;
         }
 
-        await this.updateMessageInMemory(message.clientMessageId, failurePatch);
+        await this.updateMessageInMemory(message.clientMessageId, failurePatch, guard);
       }
-      if (retryable) {
+      if (retryable && this.matchesLifecycleGuard(guard)) {
         this.scheduleRetryDrain(message.attemptCount + 1);
       }
+    } finally {
+      this.clearRestRequest(message.clientMessageId, controller);
     }
   }
 
@@ -430,8 +462,15 @@ export class MessageOutbox {
     }
   }
 
-  private async confirmMessage(message: Message, ownerId: string): Promise<void> {
-    if (!this.hasMessage(message.clientMessageId, ownerId)) {
+  private async confirmMessage(
+    message: Message,
+    ownerId: string,
+    lifecycleGeneration = this.lifecycleGeneration,
+  ): Promise<void> {
+    if (
+      !this.matchesLifecycleGuard({lifecycleGeneration, ownerId}) ||
+      !this.hasMessage(message.clientMessageId, ownerId)
+    ) {
       return;
     }
 
@@ -439,7 +478,7 @@ export class MessageOutbox {
     void this.appendConfirmedMessage(message).catch(() => undefined);
     await this.cleanupConfirmedMessage({
       attemptCount: 1,
-      lifecycleGeneration: this.lifecycleGeneration,
+      lifecycleGeneration,
       message,
       ownerId,
     });
@@ -505,8 +544,13 @@ export class MessageOutbox {
   private async updateMessage(
     clientMessageId: string,
     patch: Partial<Pick<OutgoingMessage, 'attemptCount' | 'lastError' | 'status'>>,
+    guard?: LifecycleGuard,
   ): Promise<void> {
     await this.runMutation(async () => {
+      if (guard && !this.matchesLifecycleGuard(guard)) {
+        return;
+      }
+
       const updatedAt = this.now();
 
       const previousMessages = this.messages;
@@ -536,8 +580,13 @@ export class MessageOutbox {
   private async updateMessageInMemory(
     clientMessageId: string,
     patch: Partial<Pick<OutgoingMessage, 'attemptCount' | 'lastError' | 'status'>>,
+    guard?: LifecycleGuard,
   ): Promise<void> {
     await this.runMutation(async () => {
+      if (guard && !this.matchesLifecycleGuard(guard)) {
+        return;
+      }
+
       const updatedAt = this.now();
       this.messages = this.messages.map(message =>
         message.clientMessageId === clientMessageId ? {...message, ...patch, updatedAt} : message,
@@ -546,10 +595,7 @@ export class MessageOutbox {
     });
   }
 
-  private async removeMessage(
-    clientMessageId: string,
-    guard?: {lifecycleGeneration: number; ownerId: string},
-  ): Promise<void> {
+  private async removeMessage(clientMessageId: string, guard?: LifecycleGuard): Promise<void> {
     await this.runMutation(async () => {
       if (
         guard &&
@@ -782,11 +828,30 @@ export class MessageOutbox {
   }
 
   private clearOwnerScopedEphemeralState(): void {
+    this.abortRestRequests();
     this.clearRetryTimer();
     this.clearConfirmationCleanupTimers();
     this.clearWebsocketConfirmationTimers();
     this.confirmationCleanups.clear();
     this.websocketTimedOutMessageIds.clear();
+  }
+
+  private abortRestRequests(): void {
+    this.restRequests.forEach(({controller, timer}) => {
+      clearTimeout(timer);
+      controller.abort();
+    });
+    this.restRequests.clear();
+  }
+
+  private clearRestRequest(clientMessageId: string, controller: AbortController): void {
+    const request = this.restRequests.get(clientMessageId);
+    if (request?.controller !== controller) {
+      return;
+    }
+
+    clearTimeout(request.timer);
+    this.restRequests.delete(clientMessageId);
   }
 
   private async persist(): Promise<void> {
@@ -852,6 +917,10 @@ export class MessageOutbox {
 
   private isCurrentLifecycle(lifecycleGeneration: number): boolean {
     return this.started && this.lifecycleGeneration === lifecycleGeneration;
+  }
+
+  private matchesLifecycleGuard({lifecycleGeneration, ownerId}: LifecycleGuard): boolean {
+    return this.isCurrentLifecycle(lifecycleGeneration) && this.ownerId === ownerId;
   }
 
   private retryDelayForAttempt(attemptCount: number): number {

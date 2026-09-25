@@ -37,19 +37,23 @@ export const conversationsApi = {
     });
   },
 
-  sendMessage({
-    clientMessageId,
-    content,
-    conversationId,
-  }: {
-    clientMessageId: string;
-    content: string;
-    conversationId: string;
-  }) {
+  sendMessage(
+    {
+      clientMessageId,
+      content,
+      conversationId,
+    }: {
+      clientMessageId: string;
+      content: string;
+      conversationId: string;
+    },
+    signal?: AbortSignal,
+  ) {
     return authenticatedRestClient.request(`/conversations/${conversationId}/messages`, {
       json: {clientMessageId, content},
       method: 'POST',
       responseSchema: messageResponseSchema,
+      signal,
     });
   },
 };

@@ -76,12 +76,14 @@ function createOutgoingMessage(overrides: Partial<OutgoingMessage> = {}): Outgoi
 
 function createHarness({
   initialStatus = 'closed',
+  restRequestTimeoutMs,
   retryMaxDelayMs,
   retryDelayMs,
   storageMessages = [],
   websocketConfirmationTimeoutMs,
 }: {
   initialStatus?: RealtimeConnectionStatus;
+  restRequestTimeoutMs?: number;
   retryMaxDelayMs?: number;
   retryDelayMs?: number;
   storageMessages?: OutgoingMessage[];
@@ -89,7 +91,14 @@ function createHarness({
 } = {}) {
   let eventListener: ((event: RealtimeEvent) => Promise<void> | void) | null = null;
   let statusListener: ((status: RealtimeConnectionStatus) => void) | null = null;
-  const api = {sendMessage: jest.fn(async () => ({message: createMessage()}))};
+  const api = {
+    sendMessage: jest.fn(
+      async (
+        _message: {clientMessageId: string; content: string; conversationId: string},
+        _signal?: AbortSignal,
+      ) => ({message: createMessage()}),
+    ),
+  };
   const realtime = {
     sendJson: jest.fn(() => true),
     subscribe: jest.fn((listener: (event: RealtimeEvent) => Promise<void> | void) => {
@@ -111,6 +120,7 @@ function createHarness({
       clientMessageIds[clientMessageIdIndex++] ?? '323f3485-2788-4e3f-84c3-113b16405f6f',
     now: () => new Date('2026-01-01T00:00:00.000Z'),
     realtime,
+    restRequestTimeoutMs,
     retryMaxDelayMs,
     retryDelayMs,
     storage,
@@ -133,6 +143,16 @@ async function flushPromises() {
   }
 }
 
+function pendingUntilAborted(signal?: AbortSignal): Promise<{message: Message}> {
+  return new Promise((_resolve, reject) => {
+    signal?.addEventListener(
+      'abort',
+      () => reject(Object.assign(new Error('Aborted'), {name: 'AbortError'})),
+      {once: true},
+    );
+  });
+}
+
 describe('MessageOutbox', () => {
   it('falls back to REST with the same clientMessageId when realtime is unavailable', async () => {
     const harness = createHarness({initialStatus: 'closed'});
@@ -144,11 +164,10 @@ describe('MessageOutbox', () => {
     await flushPromises();
 
     expect(harness.realtime.sendJson).not.toHaveBeenCalled();
-    expect(harness.api.sendMessage).toHaveBeenCalledWith({
-      clientMessageId,
-      content: 'Hello',
-      conversationId,
-    });
+    expect(harness.api.sendMessage).toHaveBeenCalledWith(
+      {clientMessageId, content: 'Hello', conversationId},
+      expect.anything(),
+    );
     expect(harness.outbox.snapshot()).toEqual([]);
     expect(updates.at(-1)).toEqual([]);
   });
@@ -208,11 +227,10 @@ describe('MessageOutbox', () => {
     });
     await flushPromises();
 
-    expect(harness.api.sendMessage).toHaveBeenCalledWith({
-      clientMessageId,
-      content: 'Hello',
-      conversationId,
-    });
+    expect(harness.api.sendMessage).toHaveBeenCalledWith(
+      {clientMessageId, content: 'Hello', conversationId},
+      expect.anything(),
+    );
     expect(harness.outbox.snapshot()).toEqual([]);
   });
 
@@ -245,11 +263,10 @@ describe('MessageOutbox', () => {
     await harness.outbox.setOwner(ownerId);
     await flushPromises();
 
-    expect(harness.api.sendMessage).toHaveBeenCalledWith({
-      clientMessageId,
-      content: 'Hello',
-      conversationId,
-    });
+    expect(harness.api.sendMessage).toHaveBeenCalledWith(
+      {clientMessageId, content: 'Hello', conversationId},
+      expect.anything(),
+    );
   });
 
   it('marks non-retryable REST errors as failed without dropping the queued message', async () => {
@@ -282,6 +299,91 @@ describe('MessageOutbox', () => {
 
     await waitFor(() => expect(harness.api.sendMessage).toHaveBeenCalledTimes(2));
     expect(harness.outbox.snapshot()).toEqual([]);
+  });
+
+  it('aborts a pending REST send while offline and resumes when reconnecting', async () => {
+    const harness = createHarness({initialStatus: 'closed'});
+    harness.api.sendMessage
+      .mockImplementationOnce((_message, signal) => pendingUntilAborted(signal))
+      .mockResolvedValueOnce({message: createMessage()});
+
+    await harness.outbox.start();
+    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
+    await flushPromises();
+
+    expect(harness.api.sendMessage).toHaveBeenCalledTimes(1);
+    expect(harness.outbox.snapshot()).toMatchObject([{status: 'sending'}]);
+
+    harness.emitStatus('offline');
+
+    await waitFor(() => expect(harness.outbox.snapshot()).toMatchObject([{status: 'queued'}]));
+
+    harness.emitStatus('connecting');
+
+    await waitFor(() => expect(harness.api.sendMessage).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(harness.outbox.snapshot()).toEqual([]));
+  });
+
+  it('times out a pending REST send and retries it with the same client id', async () => {
+    jest.useFakeTimers();
+    try {
+      const harness = createHarness({
+        initialStatus: 'closed',
+        restRequestTimeoutMs: 100,
+        retryDelayMs: 50,
+      });
+      harness.api.sendMessage
+        .mockImplementationOnce((_message, signal) => pendingUntilAborted(signal))
+        .mockResolvedValueOnce({message: createMessage()});
+
+      await harness.outbox.start();
+      await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
+      await flushPromises();
+
+      expect(harness.api.sendMessage).toHaveBeenCalledTimes(1);
+
+      await jest.advanceTimersByTimeAsync(100);
+      expect(harness.outbox.snapshot()).toMatchObject([{status: 'queued'}]);
+
+      await jest.advanceTimersByTimeAsync(49);
+      expect(harness.api.sendMessage).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1);
+
+      await waitFor(() => expect(harness.api.sendMessage).toHaveBeenCalledTimes(2));
+      expect(harness.api.sendMessage.mock.calls[1]?.[0].clientMessageId).toBe(clientMessageId);
+      await waitFor(() => expect(harness.outbox.snapshot()).toEqual([]));
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('ignores a stale REST failure after restarting for the same owner', async () => {
+    const staleRestSend = createDeferred<{message: Message}>();
+    const currentRestSend = createDeferred<{message: Message}>();
+    const harness = createHarness({initialStatus: 'closed'});
+    harness.api.sendMessage
+      .mockReturnValueOnce(staleRestSend.promise)
+      .mockReturnValueOnce(currentRestSend.promise);
+
+    await harness.outbox.start();
+    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
+    await flushPromises();
+    expect(harness.outbox.snapshot()).toMatchObject([{status: 'sending'}]);
+
+    harness.outbox.stop();
+    await harness.outbox.start();
+    await harness.outbox.setOwner(ownerId);
+    await flushPromises();
+    expect(harness.api.sendMessage).toHaveBeenCalledTimes(2);
+    expect(harness.outbox.snapshot()).toMatchObject([{status: 'sending'}]);
+
+    staleRestSend.reject(Object.assign(new Error('Aborted'), {name: 'AbortError'}));
+    await flushPromises();
+
+    expect(harness.outbox.snapshot()).toMatchObject([{status: 'sending'}]);
+
+    currentRestSend.resolve({message: createMessage()});
+    await waitFor(() => expect(harness.outbox.snapshot()).toEqual([]));
   });
 
   it('pauses retry drains while offline and resumes when reconnecting', async () => {
@@ -511,11 +613,10 @@ describe('MessageOutbox', () => {
     harness.emitStatus('closed');
 
     await waitFor(() =>
-      expect(harness.api.sendMessage).toHaveBeenCalledWith({
-        clientMessageId,
-        content: 'Hello',
-        conversationId,
-      }),
+      expect(harness.api.sendMessage).toHaveBeenCalledWith(
+        {clientMessageId, content: 'Hello', conversationId},
+        expect.anything(),
+      ),
     );
     await waitFor(() => expect(harness.outbox.snapshot()).toEqual([]));
   });
@@ -531,11 +632,10 @@ describe('MessageOutbox', () => {
     harness.emitStatus('closed');
 
     await waitFor(() =>
-      expect(harness.api.sendMessage).toHaveBeenCalledWith({
-        clientMessageId,
-        content: 'Hello',
-        conversationId,
-      }),
+      expect(harness.api.sendMessage).toHaveBeenCalledWith(
+        {clientMessageId, content: 'Hello', conversationId},
+        expect.anything(),
+      ),
     );
     await waitFor(() => expect(harness.outbox.snapshot()).toEqual([]));
   });
@@ -559,11 +659,10 @@ describe('MessageOutbox', () => {
       await jest.advanceTimersByTimeAsync(1000);
       await flushPromises();
 
-      expect(harness.api.sendMessage).toHaveBeenCalledWith({
-        clientMessageId,
-        content: 'Hello',
-        conversationId,
-      });
+      expect(harness.api.sendMessage).toHaveBeenCalledWith(
+        {clientMessageId, content: 'Hello', conversationId},
+        expect.anything(),
+      );
       expect(harness.realtime.sendJson).toHaveBeenCalledTimes(1);
       expect(harness.outbox.snapshot()).toEqual([]);
     } finally {
@@ -587,11 +686,10 @@ describe('MessageOutbox', () => {
       await jest.advanceTimersByTimeAsync(1000);
       await flushPromises();
 
-      expect(harness.api.sendMessage).toHaveBeenCalledWith({
-        clientMessageId,
-        content: 'Hello',
-        conversationId,
-      });
+      expect(harness.api.sendMessage).toHaveBeenCalledWith(
+        {clientMessageId, content: 'Hello', conversationId},
+        expect.anything(),
+      );
       expect(harness.outbox.snapshot()).toEqual([]);
     } finally {
       jest.useRealTimers();
@@ -642,11 +740,10 @@ describe('MessageOutbox', () => {
     harness.emitStatus('connecting');
 
     await waitFor(() =>
-      expect(harness.api.sendMessage).toHaveBeenCalledWith({
-        clientMessageId,
-        content: 'Hello',
-        conversationId,
-      }),
+      expect(harness.api.sendMessage).toHaveBeenCalledWith(
+        {clientMessageId, content: 'Hello', conversationId},
+        expect.anything(),
+      ),
     );
     await waitFor(() => expect(harness.outbox.snapshot()).toEqual([]));
   });
@@ -687,11 +784,10 @@ describe('MessageOutbox', () => {
     await flushPromises();
 
     await waitFor(() => expect(harness.api.sendMessage).toHaveBeenCalledTimes(2));
-    expect(harness.api.sendMessage).toHaveBeenLastCalledWith({
-      clientMessageId: secondClientMessageId,
-      content: 'Second',
-      conversationId,
-    });
+    expect(harness.api.sendMessage).toHaveBeenLastCalledWith(
+      {clientMessageId: secondClientMessageId, content: 'Second', conversationId},
+      expect.anything(),
+    );
   });
 
   it('serializes enqueue behind initial owner hydration', async () => {
