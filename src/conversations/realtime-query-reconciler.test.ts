@@ -1,4 +1,9 @@
-import {InfiniteQueryObserver, QueryClient, type InfiniteData} from '@tanstack/react-query';
+import {
+  InfiniteQueryObserver,
+  QueryClient,
+  QueryObserver,
+  type InfiniteData,
+} from '@tanstack/react-query';
 import {waitFor} from '@testing-library/react-native';
 
 import type {Conversation, Message, MessagesPage} from '@/domain';
@@ -91,6 +96,45 @@ function createHistory(messages: Message[]): InfiniteData<MessagesPage> {
 }
 
 describe('RealtimeQueryReconciler', () => {
+  it('refetches the conversation list after an in-flight initial load settles', async () => {
+    const queryClient = createQueryClient();
+    const realtime = new FakeRealtime();
+    const reconciler = new RealtimeQueryReconciler(realtime);
+    const conversation = createConversation();
+    let resolveConversations!: (response: {conversations: Conversation[]}) => void;
+    const oldRequest = new Promise<{conversations: Conversation[]}>(resolve => {
+      resolveConversations = resolve;
+    });
+    const queryFn = jest
+      .fn()
+      .mockReturnValueOnce(oldRequest)
+      .mockResolvedValue({conversations: [conversation]});
+    const observer = new QueryObserver(queryClient, {
+      queryKey: conversationsQueryKey,
+      queryFn,
+      staleTime: Infinity,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    const fetching = observer.refetch({cancelRefetch: false});
+
+    reconciler.start({queryClient});
+    realtime.emitEvent({type: 'message.created', message: createMessage()});
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    resolveConversations({conversations: []});
+    await fetching;
+
+    await waitFor(() => {
+      expect(queryFn).toHaveBeenCalledTimes(2);
+      expect(queryClient.getQueryData(conversationsQueryKey)).toEqual({
+        conversations: [conversation],
+      });
+      expect(queryClient.getQueryState(conversationsQueryKey)?.fetchStatus).toBe('idle');
+    });
+    reconciler.stop();
+    unsubscribe();
+    queryClient.clear();
+  });
+
   it.each(['inactive', 'stopped', 'restarted', 'removed'])(
     'handles a pending history refetch when the history is %s',
     async scenario => {

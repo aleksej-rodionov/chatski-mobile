@@ -111,7 +111,7 @@ function updateConversationParticipants(
 }
 
 export class RealtimeQueryReconciler {
-  private pendingHistoryRefetches = new Map<Query, object>();
+  private pendingRefetches = new Map<Query, object>();
   private previousStatus: RealtimeConnectionStatus | null = null;
   private queryClient: QueryClient | null = null;
   private unsubscribe: Unsubscribe[] = [];
@@ -137,7 +137,7 @@ export class RealtimeQueryReconciler {
       unsubscribe();
     }
     this.unsubscribe = [];
-    this.pendingHistoryRefetches.clear();
+    this.pendingRefetches.clear();
     this.queryClient = null;
     this.previousStatus = null;
   }
@@ -158,7 +158,7 @@ export class RealtimeQueryReconciler {
           ),
         ]),
       );
-      await queryClient.invalidateQueries({exact: true, queryKey: conversationsQueryKey});
+      await this.invalidateAfterInFlight(queryClient, conversationsQueryKey);
       return;
     }
 
@@ -168,7 +168,7 @@ export class RealtimeQueryReconciler {
           participants.filter(participant => participant.id !== event.participant.id),
         ),
       );
-      await queryClient.invalidateQueries({exact: true, queryKey: conversationsQueryKey});
+      await this.invalidateAfterInFlight(queryClient, conversationsQueryKey);
       return;
     }
 
@@ -192,37 +192,40 @@ export class RealtimeQueryReconciler {
       moveConversationToTop(current, message.conversationId),
     );
     await Promise.all([
-      this.invalidateHistory(queryClient, historyQueryKey),
-      queryClient.invalidateQueries({exact: true, queryKey: conversationsQueryKey}),
+      this.invalidateAfterInFlight(queryClient, historyQueryKey),
+      this.invalidateAfterInFlight(queryClient, conversationsQueryKey),
     ]);
   }
 
-  private async invalidateHistory(queryClient: QueryClient, queryKey: QueryKey): Promise<void> {
+  private async invalidateAfterInFlight(
+    queryClient: QueryClient,
+    queryKey: QueryKey,
+  ): Promise<void> {
     const filters = {exact: true, queryKey};
     const query = queryClient.getQueryCache().find(filters);
     const inFlight = query?.state.fetchStatus !== 'idle' ? query?.promise : undefined;
 
     if (query && inFlight) {
-      if (this.pendingHistoryRefetches.has(query)) {
+      if (this.pendingRefetches.has(query)) {
         return;
       }
 
       const pending = {};
-      this.pendingHistoryRefetches.set(query, pending);
-      // Do not cancel the initial load or pagination. Its snapshot may predate the event.
+      this.pendingRefetches.set(query, pending);
+      // Do not cancel the current load. Its snapshot may predate the event.
       await queryClient.invalidateQueries({...filters, refetchType: 'none'});
       await inFlight.catch(() => undefined);
 
-      if (this.pendingHistoryRefetches.get(query) !== pending) {
+      if (this.pendingRefetches.get(query) !== pending) {
         return;
       }
-      this.pendingHistoryRefetches.delete(query);
+      this.pendingRefetches.delete(query);
       if (queryClient.getQueryCache().find(filters) !== query) {
         return;
       }
     }
 
-    // Active histories refetch; inactive histories stay stale until they are opened.
+    // Active queries refetch; inactive queries stay stale until they are opened.
     await queryClient.invalidateQueries(filters, {cancelRefetch: false});
   }
 
