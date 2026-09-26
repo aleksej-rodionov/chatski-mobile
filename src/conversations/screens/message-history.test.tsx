@@ -11,6 +11,12 @@ import type {OutgoingMessage} from '../message-outbox-storage';
 import {useConversationOutbox} from '../use-message-outbox';
 import {MessageHistoryScreen} from './message-history';
 
+const mockIsFocused = jest.fn(() => true);
+
+jest.mock('expo-router', () => ({
+  useIsFocused: () => mockIsFocused(),
+}));
+
 jest.mock('../use-message-outbox', () => ({
   useConversationOutbox: jest.fn(),
 }));
@@ -86,6 +92,7 @@ function createOutgoingMessage(overrides: Partial<OutgoingMessage> = {}): Outgoi
 
 describe('<MessageHistoryScreen />', () => {
   beforeEach(() => {
+    mockIsFocused.mockReturnValue(true);
     jest.spyOn(usersApi, 'getCurrent').mockResolvedValue({
       user: {
         ...sender,
@@ -175,6 +182,49 @@ describe('<MessageHistoryScreen />', () => {
 
     await waitFor(() => expect(markRead).toHaveBeenCalledTimes(2));
     client.clear();
+  });
+
+  it('restores the cached unread count when marking read fails', async () => {
+    const client = createQueryClient();
+    client.setQueryData(conversationsQueryKey, {
+      conversations: [createConversation({unreadCount: 3})],
+    });
+    jest.spyOn(conversationsApi, 'list').mockRejectedValue(new Error('offline'));
+    jest.spyOn(conversationsApi, 'listMessages').mockResolvedValue({
+      messages: [createMessage()],
+      nextCursor: null,
+    });
+    const markRead = jest
+      .spyOn(conversationsApi, 'markRead')
+      .mockRejectedValue(new Error('offline'));
+
+    await render(<MessageHistoryScreen conversationId={conversationId} />, {
+      wrapper: ({children}: PropsWithChildren) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+
+    await waitFor(() => expect(markRead).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(client.getQueryData<{conversations: Conversation[]}>(conversationsQueryKey)).toEqual({
+        conversations: [createConversation({unreadCount: 3})],
+      }),
+    );
+    client.clear();
+  });
+
+  it('does not mark messages read while the screen is not focused', async () => {
+    mockIsFocused.mockReturnValue(false);
+    jest.spyOn(conversationsApi, 'listMessages').mockResolvedValue({
+      messages: [createMessage()],
+      nextCursor: null,
+    });
+    const markRead = jest.spyOn(conversationsApi, 'markRead').mockResolvedValue(undefined);
+
+    await render(<MessageHistoryScreen conversationId={conversationId} />, {wrapper});
+
+    expect(await screen.findByText('Hello there')).toBeOnTheScreen();
+    expect(markRead).not.toHaveBeenCalled();
   });
 
   it('loads older messages with the next cursor and places them above newer messages', async () => {
