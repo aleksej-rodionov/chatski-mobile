@@ -154,12 +154,13 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
   });
   const latestMessageId = messages.at(-1)?.id ?? null;
   const historyUpdatedAt = history.dataUpdatedAt;
+  const hasHistory = history.isSuccess;
 
   useEffect(() => {
-    const readMarker = latestMessageId ?? 'opened';
+    const readMarker = latestMessageId ?? 'empty';
     const lastAttempt = readAttemptRef.current;
 
-    if (!isFocused || markRead.isPending) {
+    if (!isFocused || !hasHistory || markRead.isPending) {
       return;
     }
     // A failed attempt is retried after the next successful history fetch (reconnect, pull-to-refresh).
@@ -177,7 +178,7 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
         attempt.failed = true;
       },
     });
-  }, [historyUpdatedAt, isFocused, latestMessageId, markRead]);
+  }, [hasHistory, historyUpdatedAt, isFocused, latestMessageId, markRead]);
 
   async function sendDraft() {
     if (!canSend || isSendingDraftRef.current) {

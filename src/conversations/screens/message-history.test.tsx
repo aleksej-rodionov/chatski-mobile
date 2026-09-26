@@ -227,6 +227,16 @@ describe('<MessageHistoryScreen />', () => {
     expect(markRead).not.toHaveBeenCalled();
   });
 
+  it('does not mark messages read when the history fails to load', async () => {
+    jest.spyOn(conversationsApi, 'listMessages').mockRejectedValue(new Error('offline'));
+    const markRead = jest.spyOn(conversationsApi, 'markRead').mockResolvedValue(undefined);
+
+    await render(<MessageHistoryScreen conversationId={conversationId} />, {wrapper});
+
+    expect(await screen.findByText('Could not load messages.')).toBeOnTheScreen();
+    expect(markRead).not.toHaveBeenCalled();
+  });
+
   it('loads older messages with the next cursor and places them above newer messages', async () => {
     const listMessages = jest
       .spyOn(conversationsApi, 'listMessages')
