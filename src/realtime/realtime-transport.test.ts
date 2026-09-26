@@ -128,6 +128,31 @@ describe('RealtimeTransport', () => {
     ]);
   });
 
+  it('accepts message and participant cache-update events', () => {
+    const {sockets, transport} = createTransport();
+    const events: unknown[] = [];
+    const participant = {id: userId, joinedAt: timestamp, username: 'sender'};
+
+    transport.subscribe(event => events.push(event));
+    transport.connect();
+
+    for (const event of [
+      {...messageCreatedEvent(), type: 'message.updated'},
+      {...messageCreatedEvent(), type: 'message.deleted'},
+      {conversationId, participants: [participant], type: 'participant.added'},
+      {conversationId, participant, type: 'participant.left'},
+    ]) {
+      sockets[0]?.onmessage?.({data: JSON.stringify(event)} as WebSocketMessageEvent);
+    }
+
+    expect(events.map(event => (event as {type: string}).type)).toEqual([
+      'message.updated',
+      'message.deleted',
+      'participant.added',
+      'participant.left',
+    ]);
+  });
+
   it('does not report subscriber failures as invalid server events', () => {
     const {sockets, transport} = createTransport();
     const errors: unknown[] = [];

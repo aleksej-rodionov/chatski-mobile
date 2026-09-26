@@ -147,6 +147,87 @@ describe('RealtimeQueryReconciler', () => {
     queryClient.clear();
   });
 
+  it.each(['message.updated', 'message.deleted'] as const)(
+    'replaces cached messages for %s events',
+    async type => {
+      const queryClient = createQueryClient();
+      const realtime = new FakeRealtime();
+      const reconciler = new RealtimeQueryReconciler(realtime);
+      const originalMessage = createMessage();
+      const updatedMessage = createMessage({
+        content: type === 'message.updated' ? 'Edited' : originalMessage.content,
+        deletedAt: type === 'message.deleted' ? new Date('2026-01-01T13:00:00.000Z') : null,
+        updatedAt: new Date('2026-01-01T13:00:00.000Z'),
+      });
+      const queryKey = messageHistoryQueryKey(conversationId);
+      queryClient.setQueryData(queryKey, createHistory([originalMessage]));
+
+      reconciler.start({queryClient});
+      realtime.emitEvent({message: updatedMessage, type});
+
+      await waitFor(() =>
+        expect(
+          queryClient.getQueryData<InfiniteData<MessagesPage>>(queryKey)?.pages[0]?.messages,
+        ).toEqual([updatedMessage]),
+      );
+      queryClient.clear();
+    },
+  );
+
+  it('updates cached participants and invalidates the conversation list', async () => {
+    const queryClient = createQueryClient();
+    const realtime = new FakeRealtime();
+    const reconciler = new RealtimeQueryReconciler(realtime);
+    const joinedAt = new Date('2026-01-01T14:00:00.000Z');
+    const addedParticipant = {
+      id: '6775e74b-6fcf-4353-a770-580e87e9e868',
+      joinedAt,
+      username: 'carol',
+    };
+    queryClient.setQueryData(conversationsQueryKey, {
+      conversations: [createConversation({type: 'GROUP'})],
+    });
+
+    reconciler.start({queryClient});
+    realtime.emitEvent({
+      conversationId,
+      participants: [addedParticipant],
+      type: 'participant.added',
+    });
+
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData<{conversations: Conversation[]}>(conversationsQueryKey)
+          ?.conversations[0]?.participants,
+      ).toContainEqual(addedParticipant),
+    );
+    expect(queryClient.getQueryState(conversationsQueryKey)?.isInvalidated).toBe(true);
+    queryClient.clear();
+  });
+
+  it('removes a departed participant from the cached conversation', async () => {
+    const queryClient = createQueryClient();
+    const realtime = new FakeRealtime();
+    const reconciler = new RealtimeQueryReconciler(realtime);
+    const conversation = createConversation({type: 'GROUP'});
+    queryClient.setQueryData(conversationsQueryKey, {conversations: [conversation]});
+
+    reconciler.start({queryClient});
+    realtime.emitEvent({
+      conversationId,
+      participant: conversation.participants[1]!,
+      type: 'participant.left',
+    });
+
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData<{conversations: Conversation[]}>(conversationsQueryKey)
+          ?.conversations[0]?.participants,
+      ).toEqual([conversation.participants[0]]),
+    );
+    queryClient.clear();
+  });
+
   it('moves a touched cached conversation to the top and invalidates the list for REST reconciliation', async () => {
     const queryClient = createQueryClient();
     const realtime = new FakeRealtime();

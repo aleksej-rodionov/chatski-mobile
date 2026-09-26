@@ -1,6 +1,6 @@
 import {QueryClient, type InfiniteData} from '@tanstack/react-query';
 
-import type {Conversation, Message, MessagesPage} from '@/domain';
+import type {Conversation, ConversationParticipant, Message, MessagesPage} from '@/domain';
 import {realtimeConnection, type RealtimeConnectionStatus, type RealtimeEvent} from '@/realtime';
 
 import {conversationsQueryKey, messageHistoryQueryKey} from './conversation-queries';
@@ -87,6 +87,24 @@ function moveConversationToTop(
   };
 }
 
+function updateConversationParticipants(
+  current: ConversationsResponse | undefined,
+  conversationId: string,
+  update: (participants: ConversationParticipant[]) => ConversationParticipant[],
+): ConversationsResponse | undefined {
+  if (!current) {
+    return current;
+  }
+
+  return {
+    conversations: current.conversations.map(conversation =>
+      conversation.id === conversationId
+        ? {...conversation, participants: update(conversation.participants)}
+        : conversation,
+    ),
+  };
+}
+
 export class RealtimeQueryReconciler {
   private previousStatus: RealtimeConnectionStatus | null = null;
   private queryClient: QueryClient | null = null;
@@ -118,13 +136,41 @@ export class RealtimeQueryReconciler {
   }
 
   private async handleEvent(event: RealtimeEvent): Promise<void> {
-    if (event.type !== 'message.created' && event.type !== 'message.ack') {
-      return;
-    }
-
     const queryClient = this.queryClient;
 
     if (!queryClient) {
+      return;
+    }
+
+    if (event.type === 'participant.added') {
+      queryClient.setQueryData<ConversationsResponse>(conversationsQueryKey, current =>
+        updateConversationParticipants(current, event.conversationId, participants => [
+          ...participants,
+          ...event.participants.filter(
+            added => !participants.some(participant => participant.id === added.id),
+          ),
+        ]),
+      );
+      await queryClient.invalidateQueries({exact: true, queryKey: conversationsQueryKey});
+      return;
+    }
+
+    if (event.type === 'participant.left') {
+      queryClient.setQueryData<ConversationsResponse>(conversationsQueryKey, current =>
+        updateConversationParticipants(current, event.conversationId, participants =>
+          participants.filter(participant => participant.id !== event.participant.id),
+        ),
+      );
+      await queryClient.invalidateQueries({exact: true, queryKey: conversationsQueryKey});
+      return;
+    }
+
+    if (
+      event.type !== 'message.created' &&
+      event.type !== 'message.ack' &&
+      event.type !== 'message.updated' &&
+      event.type !== 'message.deleted'
+    ) {
       return;
     }
 
