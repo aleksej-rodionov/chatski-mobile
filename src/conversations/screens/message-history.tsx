@@ -6,9 +6,10 @@ import {
   type InfiniteData,
 } from '@tanstack/react-query';
 import {useIsFocused} from 'expo-router';
-import {useEffect, useMemo, useRef, useState} from 'react';
+import {useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {
   ActivityIndicator,
+  AppState,
   FlatList,
   Pressable,
   RefreshControl,
@@ -122,6 +123,13 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
   const normalizedDraft = draft.trim();
   const canSend = normalizedDraft.length > 0 && currentUser !== undefined && !isSendingDraft;
   const isFocused = useIsFocused();
+  const isAppActive = useSyncExternalStore(
+    onChange => {
+      const subscription = AppState.addEventListener('change', onChange);
+      return () => subscription.remove();
+    },
+    () => AppState.currentState !== 'background' && AppState.currentState !== 'inactive',
+  );
   // Only this conversation's count is touched so concurrent realtime updates to the list survive.
   const setUnreadCount = (unreadCount: number) =>
     queryClient.setQueryData<UnreadCounts>(conversationsQueryKey, current =>
@@ -154,13 +162,14 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
   });
   const latestMessageId = messages.at(-1)?.id ?? null;
   const historyUpdatedAt = history.dataUpdatedAt;
-  const hasHistory = history.isSuccess;
+  // Cached or realtime-patched history may miss messages; wait until a full fetch has landed.
+  const hasHistory = history.isSuccess && history.isFetchedAfterMount && !history.isRefetching;
 
   useEffect(() => {
     const readMarker = latestMessageId ?? 'empty';
     const lastAttempt = readAttemptRef.current;
 
-    if (!isFocused || !hasHistory || markRead.isPending) {
+    if (!isFocused || !isAppActive || !hasHistory || markRead.isPending) {
       return;
     }
     // A failed attempt is retried after the next successful history fetch (reconnect, pull-to-refresh).
@@ -178,7 +187,7 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
         attempt.failed = true;
       },
     });
-  }, [hasHistory, historyUpdatedAt, isFocused, latestMessageId, markRead]);
+  }, [hasHistory, historyUpdatedAt, isAppActive, isFocused, latestMessageId, markRead]);
 
   async function sendDraft() {
     if (!canSend || isSendingDraftRef.current) {

@@ -1,11 +1,12 @@
 import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
 import {act, fireEvent, render, screen, waitFor} from '@testing-library/react-native';
 import type {PropsWithChildren} from 'react';
+import {AppState} from 'react-native';
 
 import type {Conversation, Message, MessageCursor} from '@/domain';
 import {usersApi} from '@/users';
 
-import {conversationsQueryKey} from '../conversation-queries';
+import {conversationsQueryKey, messageHistoryQueryKey} from '../conversation-queries';
 import {conversationsApi} from '../conversations-api';
 import type {OutgoingMessage} from '../message-outbox-storage';
 import {useConversationOutbox} from '../use-message-outbox';
@@ -235,6 +236,46 @@ describe('<MessageHistoryScreen />', () => {
 
     expect(await screen.findByText('Could not load messages.')).toBeOnTheScreen();
     expect(markRead).not.toHaveBeenCalled();
+  });
+
+  it('does not mark cached history read until it is refetched on open', async () => {
+    const client = createQueryClient();
+    client.setQueryData(messageHistoryQueryKey(conversationId), {
+      pageParams: [null],
+      pages: [{messages: [createMessage()], nextCursor: null}],
+    });
+    jest.spyOn(conversationsApi, 'listMessages').mockReturnValue(new Promise(() => {}));
+    const markRead = jest.spyOn(conversationsApi, 'markRead').mockResolvedValue(undefined);
+
+    await render(<MessageHistoryScreen conversationId={conversationId} />, {
+      wrapper: ({children}: PropsWithChildren) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+
+    expect(await screen.findByText('Hello there')).toBeOnTheScreen();
+    expect(markRead).not.toHaveBeenCalled();
+    client.clear();
+  });
+
+  it('does not mark messages read while the app is in the background', async () => {
+    const mutableAppState = AppState as {currentState: unknown};
+    const originalCurrentState = mutableAppState.currentState;
+    mutableAppState.currentState = 'background';
+    try {
+      jest.spyOn(conversationsApi, 'listMessages').mockResolvedValue({
+        messages: [createMessage()],
+        nextCursor: null,
+      });
+      const markRead = jest.spyOn(conversationsApi, 'markRead').mockResolvedValue(undefined);
+
+      await render(<MessageHistoryScreen conversationId={conversationId} />, {wrapper});
+
+      expect(await screen.findByText('Hello there')).toBeOnTheScreen();
+      expect(markRead).not.toHaveBeenCalled();
+    } finally {
+      mutableAppState.currentState = originalCurrentState;
+    }
   });
 
   it('loads older messages with the next cursor and places them above newer messages', async () => {
