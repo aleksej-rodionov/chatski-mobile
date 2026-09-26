@@ -16,9 +16,8 @@ import {RestClientError} from '@/api';
 import type {Conversation, UserSummary} from '@/domain';
 import {userSearchSchema, usersApi} from '@/users';
 
+import {conversationsQueryKey} from '../conversation-queries';
 import {conversationsApi} from '../conversations-api';
-
-export const conversationsQueryKey = ['conversations'] as const;
 
 function errorMessage(error: unknown, fallback: string) {
   return error instanceof RestClientError ? error.message : fallback;

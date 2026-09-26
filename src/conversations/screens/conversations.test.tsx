@@ -5,8 +5,9 @@ import type {PropsWithChildren} from 'react';
 import type {Conversation} from '@/domain';
 import {usersApi} from '@/users';
 
+import {conversationsQueryKey} from '../conversation-queries';
 import {conversationsApi} from '../conversations-api';
-import {ConversationsScreen, conversationsQueryKey} from './conversations';
+import {ConversationsScreen} from './conversations';
 
 const currentUser = {
   createdAt: new Date('2026-01-01T00:00:00.000Z'),

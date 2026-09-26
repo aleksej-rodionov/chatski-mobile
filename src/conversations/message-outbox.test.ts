@@ -5,8 +5,8 @@ import {RestClientError} from '@/api';
 import type {Message, MessageCursor, MessagesPage} from '@/domain';
 import type {RealtimeConnectionStatus, RealtimeEvent} from '@/realtime';
 
+import {messageHistoryQueryKey} from './conversation-queries';
 import {MessageOutbox} from './message-outbox';
-import {messageHistoryQueryKey} from './message-history-query';
 import type {OutgoingMessage} from './message-outbox-storage';
 
 const conversationId = '9160fc10-55dc-4e55-a6f9-dbd1cf1673d7';
