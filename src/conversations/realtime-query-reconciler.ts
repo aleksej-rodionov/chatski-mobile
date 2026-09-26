@@ -29,6 +29,7 @@ function compareMessagesNewestFirst(left: Message, right: Message): number {
 function upsertMessage(
   current: InfiniteData<MessagesPage> | undefined,
   message: Message,
+  insertIfMissing: boolean,
 ): InfiniteData<MessagesPage> | undefined {
   if (!current) {
     return current;
@@ -49,6 +50,10 @@ function upsertMessage(
 
   if (didReplace) {
     return {...current, pages};
+  }
+
+  if (!insertIfMissing) {
+    return current;
   }
 
   const [firstPage, ...restPages] = pages;
@@ -176,15 +181,21 @@ export class RealtimeQueryReconciler {
 
     const {message} = event;
     const historyQueryKey = messageHistoryQueryKey(message.conversationId);
+    const insertIfMissing = event.type === 'message.created' || event.type === 'message.ack';
 
-    await queryClient.cancelQueries({queryKey: historyQueryKey});
     queryClient.setQueryData<InfiniteData<MessagesPage>>(historyQueryKey, current =>
-      upsertMessage(current, message),
+      upsertMessage(current, message, insertIfMissing),
     );
     queryClient.setQueryData<ConversationsResponse>(conversationsQueryKey, current =>
       moveConversationToTop(current, message.conversationId),
     );
-    await queryClient.invalidateQueries({exact: true, queryKey: conversationsQueryKey});
+    await Promise.all([
+      queryClient.invalidateQueries(
+        {exact: true, queryKey: historyQueryKey},
+        {cancelRefetch: false},
+      ),
+      queryClient.invalidateQueries({exact: true, queryKey: conversationsQueryKey}),
+    ]);
   }
 
   private async handleStatus(status: RealtimeConnectionStatus): Promise<void> {

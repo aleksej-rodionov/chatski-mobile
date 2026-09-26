@@ -174,6 +174,57 @@ describe('RealtimeQueryReconciler', () => {
     },
   );
 
+  it('does not insert an update-only event when the message is outside loaded pages', async () => {
+    const queryClient = createQueryClient();
+    const realtime = new FakeRealtime();
+    const reconciler = new RealtimeQueryReconciler(realtime);
+    const loadedMessage = createMessage();
+    const offPageMessage = createMessage({
+      clientMessageId: 'b55ff51c-f5a8-48f8-80dd-7214c83dbe81',
+      createdAt: new Date('2025-12-01T12:00:00.000Z'),
+      deletedAt: new Date('2026-01-01T13:00:00.000Z'),
+      id: 'ff5f5ff2-e245-449f-9b7c-241f5a707c7e',
+      updatedAt: new Date('2026-01-01T13:00:00.000Z'),
+    });
+    const queryKey = messageHistoryQueryKey(conversationId);
+    queryClient.setQueryData(queryKey, createHistory([loadedMessage]));
+
+    reconciler.start({queryClient});
+    realtime.emitEvent({message: offPageMessage, type: 'message.deleted'});
+
+    await waitFor(() => expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true));
+    expect(
+      queryClient.getQueryData<InfiniteData<MessagesPage>>(queryKey)?.pages[0]?.messages,
+    ).toEqual([loadedMessage]);
+    queryClient.clear();
+  });
+
+  it('keeps an in-flight initial history request running after a message event', async () => {
+    const queryClient = createQueryClient();
+    const realtime = new FakeRealtime();
+    const reconciler = new RealtimeQueryReconciler(realtime);
+    const message = createMessage();
+    const queryKey = messageHistoryQueryKey(conversationId);
+    let resolveHistory: ((page: MessagesPage) => void) | undefined;
+    const historyPromise = queryClient.fetchInfiniteQuery({
+      getNextPageParam: () => undefined,
+      initialPageParam: null,
+      queryFn: () =>
+        new Promise<MessagesPage>(resolve => {
+          resolveHistory = resolve;
+        }),
+      queryKey,
+    });
+
+    reconciler.start({queryClient});
+    realtime.emitEvent({message, type: 'message.created'});
+    resolveHistory?.({messages: [message], nextCursor: null});
+
+    await expect(historyPromise).resolves.toEqual(createHistory([message]));
+    expect(queryClient.getQueryState(queryKey)?.status).toBe('success');
+    queryClient.clear();
+  });
+
   it('updates cached participants and invalidates the conversation list', async () => {
     const queryClient = createQueryClient();
     const realtime = new FakeRealtime();
