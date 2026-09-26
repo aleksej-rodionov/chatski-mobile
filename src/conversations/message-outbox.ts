@@ -289,7 +289,7 @@ export class MessageOutbox {
 
   async retry(clientMessageId: string): Promise<void> {
     await this.updateMessage(clientMessageId, {lastError: undefined, status: 'queued'});
-    await this.drain();
+    this.requestDrain();
   }
 
   private async drain(): Promise<void> {
@@ -524,6 +524,7 @@ export class MessageOutbox {
       return;
     }
 
+    await queryClient.cancelQueries({queryKey});
     const current = queryClient.getQueryData<InfiniteData<MessagesPage>>(queryKey);
 
     if (!current) {

@@ -1,8 +1,8 @@
-import {QueryClient} from '@tanstack/react-query';
+import {InfiniteQueryObserver, QueryClient, type InfiniteData} from '@tanstack/react-query';
 import {waitFor} from '@testing-library/react-native';
 
 import {RestClientError} from '@/api';
-import type {Message} from '@/domain';
+import type {Message, MessageCursor, MessagesPage} from '@/domain';
 import type {RealtimeConnectionStatus, RealtimeEvent} from '@/realtime';
 
 import {MessageOutbox} from './message-outbox';
@@ -512,6 +512,43 @@ describe('MessageOutbox', () => {
     expect(harness.outbox.snapshot()).toMatchObject([{status: 'queued'}]);
   });
 
+  it('reschedules a manual retry when the sending transition cannot be persisted', async () => {
+    jest.useFakeTimers();
+    try {
+      const failedMessage = createOutgoingMessage({status: 'failed'});
+      const harness = createHarness({
+        initialStatus: 'closed',
+        retryDelayMs: 1,
+        storageMessages: [failedMessage],
+      });
+
+      await harness.outbox.start();
+      await harness.outbox.setOwner(ownerId);
+      let failedSendingSave = false;
+      harness.storage.save.mockImplementation(async (savedOwnerId, messages) => {
+        if (!failedSendingSave && messages.some(message => message.status === 'sending')) {
+          failedSendingSave = true;
+          throw new Error('storage unavailable');
+        }
+
+        harness.storage.saveOwnerIds.push(savedOwnerId);
+        harness.storage.messages = messages;
+      });
+
+      await expect(harness.outbox.retry(clientMessageId)).resolves.toBeUndefined();
+      await flushPromises();
+
+      expect(harness.outbox.snapshot()).toMatchObject([{status: 'queued'}]);
+      expect(harness.api.sendMessage).not.toHaveBeenCalled();
+
+      await jest.advanceTimersByTimeAsync(1);
+      await waitFor(() => expect(harness.api.sendMessage).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(harness.outbox.snapshot()).toEqual([]));
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('keeps REST failures actionable when failure persistence fails', async () => {
     const restSend = createDeferred<{message: Message}>();
     const harness = createHarness({initialStatus: 'closed'});
@@ -602,19 +639,98 @@ describe('MessageOutbox', () => {
     queryClient.clear();
   });
 
-  it('invalidates message history when confirmation arrives before cache data', async () => {
+  it('keeps a confirmed message when a cached history refetch is in flight', async () => {
     const queryClient = new QueryClient();
-    const invalidateQueries = jest.spyOn(queryClient, 'invalidateQueries');
+    const queryKey = messageHistoryQueryKey(conversationId);
     const harness = createHarness({initialStatus: 'closed'});
+    let refetchWasAborted = false;
+    const fetchHistory = jest.fn(
+      ({signal}: {signal: AbortSignal}) =>
+        new Promise<MessagesPage>((_resolve, reject) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              refetchWasAborted = true;
+              reject(Object.assign(new Error('Aborted'), {name: 'AbortError'}));
+            },
+            {once: true},
+          );
+        }),
+    );
+    queryClient.setQueryData(queryKey, {
+      pageParams: [null],
+      pages: [{messages: [], nextCursor: null}],
+    });
+    const observer = new InfiniteQueryObserver<
+      MessagesPage,
+      Error,
+      InfiniteData<MessagesPage>,
+      ReturnType<typeof messageHistoryQueryKey>,
+      MessageCursor | null
+    >(queryClient, {
+      getNextPageParam: lastPage => lastPage.nextCursor,
+      initialPageParam: null,
+      queryFn: ({signal}) => fetchHistory({signal}),
+      queryKey,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+
+    await waitFor(() => expect(fetchHistory).toHaveBeenCalledTimes(1));
+    await harness.outbox.start({queryClient});
+    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
+
+    await waitFor(() => expect(refetchWasAborted).toBe(true));
+    await waitFor(() =>
+      expect(queryClient.getQueryData(queryKey)).toMatchObject({
+        pages: [{messages: [expect.objectContaining({clientMessageId})]}],
+      }),
+    );
+    unsubscribe();
+    queryClient.clear();
+  });
+
+  it('refetches message history when confirmation arrives during the initial fetch', async () => {
+    const queryClient = new QueryClient();
+    const harness = createHarness({initialStatus: 'closed'});
+    const fetchHistory = jest
+      .fn<Promise<MessagesPage>, [{signal: AbortSignal}]>()
+      .mockImplementationOnce(
+        ({signal}) =>
+          new Promise((_resolve, reject) => {
+            signal.addEventListener(
+              'abort',
+              () => reject(Object.assign(new Error('Aborted'), {name: 'AbortError'})),
+              {once: true},
+            );
+          }),
+      )
+      .mockResolvedValueOnce({messages: [createMessage()], nextCursor: null});
+    const observer = new InfiniteQueryObserver<
+      MessagesPage,
+      Error,
+      InfiniteData<MessagesPage>,
+      ReturnType<typeof messageHistoryQueryKey>,
+      MessageCursor | null
+    >(queryClient, {
+      getNextPageParam: lastPage => lastPage.nextCursor,
+      initialPageParam: null,
+      queryFn: ({signal}) => fetchHistory({signal}),
+      queryKey: messageHistoryQueryKey(conversationId),
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+
+    await waitFor(() => expect(fetchHistory).toHaveBeenCalledTimes(1));
 
     await harness.outbox.start({queryClient});
     await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
 
+    await waitFor(() => expect(fetchHistory).toHaveBeenCalledTimes(2));
     await waitFor(() =>
-      expect(invalidateQueries).toHaveBeenCalledWith({
-        queryKey: messageHistoryQueryKey(conversationId),
+      expect(queryClient.getQueryData(messageHistoryQueryKey(conversationId))).toMatchObject({
+        pages: [{messages: [expect.objectContaining({clientMessageId})]}],
       }),
     );
+    unsubscribe();
     queryClient.clear();
   });
 
