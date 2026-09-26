@@ -100,6 +100,34 @@ describe('RealtimeTransport', () => {
     expect(errors).toMatchObject([{type: 'invalid_event'}]);
   });
 
+  it('accepts backend acknowledgement and error events', () => {
+    const {sockets, transport} = createTransport();
+    const events: unknown[] = [];
+
+    transport.subscribe(event => events.push(event));
+    transport.connect();
+    sockets[0]?.onmessage?.({
+      data: JSON.stringify({
+        deduplicated: true,
+        message: messageCreatedEvent().message,
+        requestId: clientMessageId,
+        type: 'message.ack',
+      }),
+    } as WebSocketMessageEvent);
+    sockets[0]?.onmessage?.({
+      data: JSON.stringify({
+        error: {code: 'INTERNAL_SERVER_ERROR', message: 'An unexpected error occurred'},
+        requestId: clientMessageId,
+        type: 'error',
+      }),
+    } as WebSocketMessageEvent);
+
+    expect(events).toMatchObject([
+      {message: {clientMessageId}, type: 'message.ack'},
+      {error: {code: 'INTERNAL_SERVER_ERROR'}, requestId: clientMessageId, type: 'error'},
+    ]);
+  });
+
   it('does not report subscriber failures as invalid server events', () => {
     const {sockets, transport} = createTransport();
     const errors: unknown[] = [];

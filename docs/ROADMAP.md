@@ -19,7 +19,7 @@ Status values: `todo`, `in progress`, `done`, `blocked`.
 | 13  | done   | Direct conversation creation and conversation list                                   |
 | 14  | done   | Message history with cursor pagination and deleted-message rendering                 |
 | 15  | done   | WebSocket transport, validation, reconnect and lifecycle handling                    |
-| 16  | todo   | Optimistic durable outbox with idempotent retry and REST fallback                    |
+| 16  | done   | Optimistic durable outbox with idempotent retry and REST fallback                    |
 | 17  | todo   | Realtime query-cache reconciliation and post-reconnect refetch                       |
 | 18  | todo   | Read state and unread-count reconciliation                                           |
 | 19  | todo   | Group conversations, participant management and leaving a group                      |

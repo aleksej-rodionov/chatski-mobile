@@ -1,11 +1,12 @@
 import {authenticatedRestClient} from '@/api';
-import {conversationSchema, messagesPageSchema, type MessageCursor} from '@/domain';
+import {conversationSchema, messageSchema, messagesPageSchema, type MessageCursor} from '@/domain';
 import {z} from 'zod';
 
 const conversationsResponseSchema = z.object({
   conversations: z.array(conversationSchema),
 });
 const conversationResponseSchema = z.object({conversation: conversationSchema});
+const messageResponseSchema = z.object({message: messageSchema});
 
 export const conversationsApi = {
   list(signal?: AbortSignal) {
@@ -32,6 +33,26 @@ export const conversationsApi = {
           }
         : undefined,
       responseSchema: messagesPageSchema,
+      signal,
+    });
+  },
+
+  sendMessage(
+    {
+      clientMessageId,
+      content,
+      conversationId,
+    }: {
+      clientMessageId: string;
+      content: string;
+      conversationId: string;
+    },
+    signal?: AbortSignal,
+  ) {
+    return authenticatedRestClient.request(`/conversations/${conversationId}/messages`, {
+      json: {clientMessageId, content},
+      method: 'POST',
+      responseSchema: messageResponseSchema,
       signal,
     });
   },
