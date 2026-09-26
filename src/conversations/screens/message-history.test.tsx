@@ -214,6 +214,44 @@ describe('<MessageHistoryScreen />', () => {
     client.clear();
   });
 
+  it('keeps an unread count refreshed while marking read was pending', async () => {
+    const client = createQueryClient();
+    client.setQueryData(conversationsQueryKey, {
+      conversations: [createConversation({unreadCount: 3})],
+    });
+    jest.spyOn(conversationsApi, 'list').mockRejectedValue(new Error('offline'));
+    jest.spyOn(conversationsApi, 'listMessages').mockResolvedValue({
+      messages: [createMessage()],
+      nextCursor: null,
+    });
+    const markRead = jest.spyOn(conversationsApi, 'markRead').mockImplementation(async () => {
+      client.setQueryData(conversationsQueryKey, {
+        conversations: [createConversation({unreadCount: 5})],
+      });
+      throw new Error('offline');
+    });
+
+    await render(<MessageHistoryScreen conversationId={conversationId} />, {
+      wrapper: ({children}: PropsWithChildren) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+
+    await waitFor(() => expect(markRead).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(
+        client
+          .getMutationCache()
+          .getAll()
+          .every(m => m.state.status !== 'pending'),
+      ).toBe(true),
+    );
+    expect(client.getQueryData<{conversations: Conversation[]}>(conversationsQueryKey)).toEqual({
+      conversations: [createConversation({unreadCount: 5})],
+    });
+    client.clear();
+  });
+
   it('does not mark messages read while the screen is not focused', async () => {
     mockIsFocused.mockReturnValue(false);
     jest.spyOn(conversationsApi, 'listMessages').mockResolvedValue({

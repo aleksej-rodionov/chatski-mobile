@@ -141,18 +141,21 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
           }
         : current,
     );
+  const getUnreadCount = () =>
+    queryClient
+      .getQueryData<UnreadCounts>(conversationsQueryKey)
+      ?.conversations.find(conversation => conversation.id === conversationId)?.unreadCount;
   const markRead = useMutation({
     mutationFn: () => conversationsApi.markRead(conversationId),
     onMutate: async () => {
       await queryClient.cancelQueries({exact: true, queryKey: conversationsQueryKey});
-      const previousUnreadCount = queryClient
-        .getQueryData<UnreadCounts>(conversationsQueryKey)
-        ?.conversations.find(conversation => conversation.id === conversationId)?.unreadCount;
+      const previousUnreadCount = getUnreadCount();
       setUnreadCount(0);
       return {previousUnreadCount};
     },
     onError: (_error, _variables, context) => {
-      if (context?.previousUnreadCount !== undefined) {
+      // Keep a count refreshed while the request was pending; only undo our optimistic zero.
+      if (context?.previousUnreadCount !== undefined && getUnreadCount() === 0) {
         setUnreadCount(context.previousUnreadCount);
       }
     },
