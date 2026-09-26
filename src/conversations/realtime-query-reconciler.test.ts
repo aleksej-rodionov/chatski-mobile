@@ -1,4 +1,4 @@
-import {QueryClient, type InfiniteData} from '@tanstack/react-query';
+import {InfiniteQueryObserver, QueryClient, type InfiniteData} from '@tanstack/react-query';
 import {waitFor} from '@testing-library/react-native';
 
 import type {Conversation, Message, MessagesPage} from '@/domain';
@@ -91,6 +91,104 @@ function createHistory(messages: Message[]): InfiniteData<MessagesPage> {
 }
 
 describe('RealtimeQueryReconciler', () => {
+  it.each(['inactive', 'stopped', 'restarted', 'removed'])(
+    'handles a pending history refetch when the history is %s',
+    async scenario => {
+      const queryClient = createQueryClient();
+      const realtime = new FakeRealtime();
+      const reconciler = new RealtimeQueryReconciler(realtime);
+      const queryKey = messageHistoryQueryKey(conversationId);
+      let resolveHistory!: (page: MessagesPage) => void;
+      const queryFn = jest.fn(
+        () =>
+          new Promise<MessagesPage>(resolve => {
+            resolveHistory = resolve;
+          }),
+      );
+      const fetching = queryClient
+        .fetchInfiniteQuery({
+          queryKey,
+          queryFn,
+          initialPageParam: null,
+          getNextPageParam: () => undefined,
+        })
+        .catch(() => undefined);
+      reconciler.start({queryClient});
+      realtime.emitEvent({type: 'message.created', message: createMessage()});
+      if (scenario === 'stopped' || scenario === 'restarted') {
+        reconciler.stop();
+        if (scenario === 'restarted') reconciler.start({queryClient});
+      } else if (scenario === 'removed') {
+        queryClient.removeQueries({queryKey});
+        queryClient.setQueryData(queryKey, createHistory([]));
+      }
+      resolveHistory({messages: [], nextCursor: null});
+      await fetching;
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(scenario === 'inactive');
+      reconciler.stop();
+      queryClient.clear();
+    },
+  );
+
+  it.each(['initial load', 'refresh', 'failed refresh'])(
+    'refetches after an in-flight %s settles and coalesces realtime events',
+    async scenario => {
+      const queryClient = createQueryClient();
+      const realtime = new FakeRealtime();
+      const reconciler = new RealtimeQueryReconciler(realtime);
+      const message = createMessage({content: 'Edited'});
+      const queryKey = messageHistoryQueryKey(conversationId);
+      let resolveHistory!: (page: MessagesPage) => void;
+      let rejectHistory!: (error: Error) => void;
+      const oldRequest = new Promise<MessagesPage>((resolve, reject) => {
+        resolveHistory = resolve;
+        rejectHistory = reject;
+      });
+      const queryFn = jest
+        .fn()
+        .mockReturnValueOnce(oldRequest)
+        .mockResolvedValue({
+          messages: [message],
+          nextCursor: null,
+        });
+      if (scenario !== 'initial load') {
+        queryClient.setQueryData(queryKey, createHistory([createMessage()]));
+      }
+      const observer = new InfiniteQueryObserver(queryClient, {
+        queryKey,
+        queryFn,
+        initialPageParam: null,
+        getNextPageParam: () => undefined,
+        staleTime: Infinity,
+      });
+      const unsubscribe = observer.subscribe(() => undefined);
+      const fetching = observer.refetch({cancelRefetch: false});
+      reconciler.start({queryClient});
+      realtime.emitEvent({type: 'message.created', message: createMessage()});
+      realtime.emitEvent({type: 'message.updated', message});
+      expect(queryFn).toHaveBeenCalledTimes(1);
+
+      if (scenario === 'failed refresh') {
+        rejectHistory(new Error('Request failed'));
+      } else {
+        resolveHistory({
+          messages: scenario === 'initial load' ? [] : [createMessage()],
+          nextCursor: null,
+        });
+      }
+      await fetching;
+      await waitFor(() => {
+        expect(queryFn).toHaveBeenCalledTimes(2);
+        expect(queryClient.getQueryData(queryKey)).toEqual(createHistory([message]));
+        expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe('idle');
+      });
+      reconciler.stop();
+      unsubscribe();
+      queryClient.clear();
+    },
+  );
+
   it('adds incoming realtime messages to cached history in newest-first order', async () => {
     const queryClient = createQueryClient();
     const realtime = new FakeRealtime();
