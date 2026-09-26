@@ -58,6 +58,17 @@ describe('conversationsApi', () => {
     );
   });
 
+  it('marks a conversation as read', async () => {
+    const request = jest.spyOn(authenticatedRestClient, 'request').mockResolvedValue(undefined);
+
+    await conversationsApi.markRead('9160fc10-55dc-4e55-a6f9-dbd1cf1673d7');
+
+    expect(request).toHaveBeenCalledWith(
+      '/conversations/9160fc10-55dc-4e55-a6f9-dbd1cf1673d7/read',
+      expect.objectContaining({method: 'POST'}),
+    );
+  });
+
   it('sends a message with its stable client id', async () => {
     const request = jest.spyOn(authenticatedRestClient, 'request').mockResolvedValue({message: {}});
     const signal = new AbortController().signal;

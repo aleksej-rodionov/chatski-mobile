@@ -1,7 +1,15 @@
-import {useInfiniteQuery, useQuery, type InfiniteData} from '@tanstack/react-query';
-import {useMemo, useRef, useState} from 'react';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+} from '@tanstack/react-query';
+import {useIsFocused} from 'expo-router';
+import {useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {
   ActivityIndicator,
+  AppState,
   FlatList,
   Pressable,
   RefreshControl,
@@ -15,7 +23,7 @@ import {RestClientError} from '@/api';
 import type {ConversationUser, Message, MessageCursor, MessagesPage} from '@/domain';
 import {usersApi} from '@/users';
 
-import {messageHistoryQueryKey} from '../conversation-queries';
+import {conversationsQueryKey, messageHistoryQueryKey} from '../conversation-queries';
 import {conversationsApi} from '../conversations-api';
 import type {OutgoingMessage} from '../message-outbox-storage';
 import {useConversationOutbox} from '../use-message-outbox';
@@ -31,6 +39,8 @@ function sortMessagesByHistoryOrder(messages: Message[]) {
     return createdAtDiff === 0 ? left.id.localeCompare(right.id) : createdAtDiff;
   });
 }
+
+type UnreadCounts = {conversations: {id: string; unreadCount: number}[]};
 
 type VisibleMessage =
   | {createdAt: Date; id: string; kind: 'confirmed'; message: Message}
@@ -51,10 +61,16 @@ function sortVisibleMessages(messages: VisibleMessage[]) {
 }
 
 export function MessageHistoryScreen({conversationId}: {conversationId: string}) {
+  const queryClient = useQueryClient();
   const [draft, setDraft] = useState('');
   const [sendError, setSendError] = useState<string | null>(null);
   const [isSendingDraft, setIsSendingDraft] = useState(false);
   const isSendingDraftRef = useRef(false);
+  const readAttemptRef = useRef<{
+    dataUpdatedAt: number;
+    failed: boolean;
+    marker: string;
+  } | null>(null);
   const profile = useQuery({
     queryKey: ['users', 'me'],
     queryFn: ({signal}) => usersApi.getCurrent(signal),
@@ -106,6 +122,75 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
   ]);
   const normalizedDraft = draft.trim();
   const canSend = normalizedDraft.length > 0 && currentUser !== undefined && !isSendingDraft;
+  const isFocused = useIsFocused();
+  const isAppActive = useSyncExternalStore(
+    onChange => {
+      const subscription = AppState.addEventListener('change', onChange);
+      return () => subscription.remove();
+    },
+    () => AppState.currentState !== 'background' && AppState.currentState !== 'inactive',
+  );
+  // Only this conversation's count is touched so concurrent realtime updates to the list survive.
+  const setUnreadCount = (unreadCount: number) =>
+    queryClient.setQueryData<UnreadCounts>(conversationsQueryKey, current =>
+      current
+        ? {
+            conversations: current.conversations.map(conversation =>
+              conversation.id === conversationId ? {...conversation, unreadCount} : conversation,
+            ),
+          }
+        : current,
+    );
+  const getUnreadCount = () =>
+    queryClient
+      .getQueryData<UnreadCounts>(conversationsQueryKey)
+      ?.conversations.find(conversation => conversation.id === conversationId)?.unreadCount;
+  const markRead = useMutation({
+    mutationFn: () => conversationsApi.markRead(conversationId),
+    onMutate: async () => {
+      await queryClient.cancelQueries({exact: true, queryKey: conversationsQueryKey});
+      const previousUnreadCount = getUnreadCount();
+      setUnreadCount(0);
+      return {previousUnreadCount};
+    },
+    onError: (_error, _variables, context) => {
+      // Keep a count refreshed while the request was pending; only undo our optimistic zero.
+      if (context?.previousUnreadCount !== undefined && getUnreadCount() === 0) {
+        setUnreadCount(context.previousUnreadCount);
+      }
+    },
+    onSettled: async () => {
+      await queryClient.invalidateQueries({exact: true, queryKey: conversationsQueryKey});
+    },
+  });
+  const latestMessageId = messages.at(-1)?.id ?? null;
+  const historyUpdatedAt = history.dataUpdatedAt;
+  // Cached or realtime-patched history may miss messages; wait until a full fetch has landed.
+  const hasHistory = history.isSuccess && history.isFetchedAfterMount && !history.isRefetching;
+
+  useEffect(() => {
+    const readMarker = latestMessageId ?? 'empty';
+    const lastAttempt = readAttemptRef.current;
+
+    if (!isFocused || !isAppActive || !hasHistory || markRead.isPending) {
+      return;
+    }
+    // A failed attempt is retried after the next successful history fetch (reconnect, pull-to-refresh).
+    if (
+      lastAttempt?.marker === readMarker &&
+      (!lastAttempt.failed || lastAttempt.dataUpdatedAt === historyUpdatedAt)
+    ) {
+      return;
+    }
+
+    const attempt = {dataUpdatedAt: historyUpdatedAt, failed: false, marker: readMarker};
+    readAttemptRef.current = attempt;
+    markRead.mutate(undefined, {
+      onError: () => {
+        attempt.failed = true;
+      },
+    });
+  }, [hasHistory, historyUpdatedAt, isAppActive, isFocused, latestMessageId, markRead]);
 
   async function sendDraft() {
     if (!canSend || isSendingDraftRef.current) {
