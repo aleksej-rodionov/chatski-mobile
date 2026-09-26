@@ -153,6 +153,30 @@ describe('<MessageHistoryScreen />', () => {
     client.clear();
   });
 
+  it('retries a failed read marker after the history is refetched', async () => {
+    const client = createQueryClient();
+    jest.spyOn(conversationsApi, 'listMessages').mockResolvedValue({
+      messages: [createMessage()],
+      nextCursor: null,
+    });
+    const markRead = jest
+      .spyOn(conversationsApi, 'markRead')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue(undefined);
+
+    await render(<MessageHistoryScreen conversationId={conversationId} />, {
+      wrapper: ({children}: PropsWithChildren) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+
+    await waitFor(() => expect(markRead).toHaveBeenCalledTimes(1));
+    await act(() => client.refetchQueries({queryKey: ['conversations', conversationId]}));
+
+    await waitFor(() => expect(markRead).toHaveBeenCalledTimes(2));
+    client.clear();
+  });
+
   it('loads older messages with the next cursor and places them above newer messages', async () => {
     const listMessages = jest
       .spyOn(conversationsApi, 'listMessages')

@@ -62,7 +62,11 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
   const [sendError, setSendError] = useState<string | null>(null);
   const [isSendingDraft, setIsSendingDraft] = useState(false);
   const isSendingDraftRef = useRef(false);
-  const lastReadMarkerRef = useRef<string | null>(null);
+  const readAttemptRef = useRef<{
+    dataUpdatedAt: number;
+    failed: boolean;
+    marker: string;
+  } | null>(null);
   const profile = useQuery({
     queryKey: ['users', 'me'],
     queryFn: ({signal}) => usersApi.getCurrent(signal),
@@ -137,17 +141,31 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
     },
   });
   const latestMessageId = messages.at(-1)?.id ?? null;
+  const historyUpdatedAt = history.dataUpdatedAt;
 
   useEffect(() => {
     const readMarker = latestMessageId ?? 'opened';
+    const lastAttempt = readAttemptRef.current;
 
-    if (lastReadMarkerRef.current === readMarker || markRead.isPending) {
+    if (markRead.isPending) {
+      return;
+    }
+    // A failed attempt is retried after the next successful history fetch (reconnect, pull-to-refresh).
+    if (
+      lastAttempt?.marker === readMarker &&
+      (!lastAttempt.failed || lastAttempt.dataUpdatedAt === historyUpdatedAt)
+    ) {
       return;
     }
 
-    lastReadMarkerRef.current = readMarker;
-    markRead.mutate();
-  }, [latestMessageId, markRead]);
+    const attempt = {dataUpdatedAt: historyUpdatedAt, failed: false, marker: readMarker};
+    readAttemptRef.current = attempt;
+    markRead.mutate(undefined, {
+      onError: () => {
+        attempt.failed = true;
+      },
+    });
+  }, [historyUpdatedAt, latestMessageId, markRead]);
 
   async function sendDraft() {
     if (!canSend || isSendingDraftRef.current) {
