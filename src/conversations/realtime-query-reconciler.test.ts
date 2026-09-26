@@ -96,6 +96,71 @@ function createHistory(messages: Message[]): InfiniteData<MessagesPage> {
 }
 
 describe('RealtimeQueryReconciler', () => {
+  it('refetches in-flight conversation and history queries after reconnect', async () => {
+    const queryClient = createQueryClient();
+    const realtime = new FakeRealtime();
+    const reconciler = new RealtimeQueryReconciler(realtime);
+    const conversation = createConversation();
+    const message = createMessage();
+    const historyQueryKey = messageHistoryQueryKey(conversationId);
+    let resolveConversations!: (response: {conversations: Conversation[]}) => void;
+    let resolveHistory!: (page: MessagesPage) => void;
+    const conversationsQueryFn = jest
+      .fn()
+      .mockReturnValueOnce(
+        new Promise<{conversations: Conversation[]}>(resolve => {
+          resolveConversations = resolve;
+        }),
+      )
+      .mockResolvedValue({conversations: [conversation]});
+    const historyQueryFn = jest
+      .fn()
+      .mockReturnValueOnce(
+        new Promise<MessagesPage>(resolve => {
+          resolveHistory = resolve;
+        }),
+      )
+      .mockResolvedValue({messages: [message], nextCursor: null});
+    const conversationsObserver = new QueryObserver(queryClient, {
+      queryKey: conversationsQueryKey,
+      queryFn: conversationsQueryFn,
+      staleTime: Infinity,
+    });
+    const historyObserver = new InfiniteQueryObserver(queryClient, {
+      queryKey: historyQueryKey,
+      queryFn: historyQueryFn,
+      initialPageParam: null,
+      getNextPageParam: () => undefined,
+      staleTime: Infinity,
+    });
+    const unsubscribeConversations = conversationsObserver.subscribe(() => undefined);
+    const unsubscribeHistory = historyObserver.subscribe(() => undefined);
+    const fetchingConversations = conversationsObserver.refetch({cancelRefetch: false});
+    const fetchingHistory = historyObserver.refetch({cancelRefetch: false});
+
+    reconciler.start({queryClient});
+    realtime.emitStatus('closed');
+    realtime.emitStatus('open');
+    expect(conversationsQueryFn).toHaveBeenCalledTimes(1);
+    expect(historyQueryFn).toHaveBeenCalledTimes(1);
+    resolveConversations({conversations: []});
+    resolveHistory({messages: [], nextCursor: null});
+    await Promise.all([fetchingConversations, fetchingHistory]);
+
+    await waitFor(() => {
+      expect(conversationsQueryFn).toHaveBeenCalledTimes(2);
+      expect(historyQueryFn).toHaveBeenCalledTimes(2);
+      expect(queryClient.getQueryData(conversationsQueryKey)).toEqual({
+        conversations: [conversation],
+      });
+      expect(queryClient.getQueryData(historyQueryKey)).toEqual(createHistory([message]));
+    });
+    reconciler.stop();
+    unsubscribeConversations();
+    unsubscribeHistory();
+    queryClient.clear();
+  });
+
   it('refetches the conversation list after an in-flight initial load settles', async () => {
     const queryClient = createQueryClient();
     const realtime = new FakeRealtime();

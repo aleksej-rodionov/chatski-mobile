@@ -238,7 +238,11 @@ export class RealtimeQueryReconciler {
       return;
     }
 
-    await queryClient.invalidateQueries({queryKey: conversationsQueryKey});
+    const queries = queryClient.getQueryCache().findAll({queryKey: conversationsQueryKey});
+
+    await Promise.all(
+      queries.map(query => this.invalidateAfterInFlight(queryClient, query.queryKey)),
+    );
   }
 }
 
