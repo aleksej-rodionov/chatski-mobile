@@ -1,0 +1,195 @@
+import {QueryClient, type InfiniteData} from '@tanstack/react-query';
+import {waitFor} from '@testing-library/react-native';
+
+import type {Conversation, Message, MessagesPage} from '@/domain';
+import type {RealtimeConnectionStatus, RealtimeEvent} from '@/realtime';
+
+import {conversationsQueryKey, messageHistoryQueryKey} from './conversation-queries';
+import {RealtimeQueryReconciler} from './realtime-query-reconciler';
+
+const conversationId = '9160fc10-55dc-4e55-a6f9-dbd1cf1673d7';
+const secondConversationId = '526d2c2a-f863-4f57-b840-8041a1ca9f7d';
+const sender = {id: '45b87159-58fb-420c-87e1-8343f702c9dc', username: 'alice'};
+const participant = {id: 'cd17e248-6fd9-417b-a3a0-79cfdd0882c5', username: 'bob'};
+
+class FakeRealtime {
+  private eventListener: ((event: RealtimeEvent) => void) | null = null;
+  private statusListener: ((status: RealtimeConnectionStatus) => void) | null = null;
+
+  emitEvent(event: RealtimeEvent): void {
+    this.eventListener?.(event);
+  }
+
+  emitStatus(status: RealtimeConnectionStatus): void {
+    this.statusListener?.(status);
+  }
+
+  subscribe(listener: (event: RealtimeEvent) => void): () => void {
+    this.eventListener = listener;
+    return () => {
+      this.eventListener = null;
+    };
+  }
+
+  subscribeStatus(listener: (status: RealtimeConnectionStatus) => void): () => void {
+    this.statusListener = listener;
+    return () => {
+      this.statusListener = null;
+    };
+  }
+}
+
+function createQueryClient() {
+  return new QueryClient({
+    defaultOptions: {
+      queries: {gcTime: Number.POSITIVE_INFINITY, retry: false},
+    },
+  });
+}
+
+function createMessage(overrides: Partial<Message> = {}): Message {
+  const createdAt = new Date('2026-01-01T12:00:00.000Z');
+
+  return {
+    clientMessageId: '066fd745-b52c-4220-a496-7851cbdf5043',
+    content: 'Hello',
+    conversationId,
+    createdAt,
+    deletedAt: null,
+    id: '1b52880a-9b76-486a-bc84-a73de8cae75a',
+    sender,
+    senderId: sender.id,
+    updatedAt: createdAt,
+    ...overrides,
+  };
+}
+
+function createConversation(overrides: Partial<Conversation> = {}): Conversation {
+  const createdAt = new Date('2026-01-01T00:00:00.000Z');
+
+  return {
+    createdAt,
+    creator: sender,
+    creatorId: sender.id,
+    id: conversationId,
+    participants: [
+      {...sender, joinedAt: createdAt},
+      {...participant, joinedAt: createdAt},
+    ],
+    type: 'DIRECT',
+    unreadCount: 0,
+    updatedAt: createdAt,
+    ...overrides,
+  };
+}
+
+function createHistory(messages: Message[]): InfiniteData<MessagesPage> {
+  return {
+    pageParams: [null],
+    pages: [{messages, nextCursor: null}],
+  };
+}
+
+describe('RealtimeQueryReconciler', () => {
+  it('adds incoming realtime messages to cached history in newest-first order', async () => {
+    const queryClient = createQueryClient();
+    const realtime = new FakeRealtime();
+    const reconciler = new RealtimeQueryReconciler(realtime);
+    const olderMessage = createMessage({
+      clientMessageId: 'bfef3056-c260-4411-846f-e1bf63eb3f21',
+      createdAt: new Date('2026-01-01T11:00:00.000Z'),
+      id: '747d2f11-adf9-4f33-bbdc-8d584bc5241c',
+      updatedAt: new Date('2026-01-01T11:00:00.000Z'),
+    });
+    const newerMessage = createMessage({
+      clientMessageId: '89ba7c72-99ad-4797-a171-3852176904fc',
+      createdAt: new Date('2026-01-01T13:00:00.000Z'),
+      id: 'e1a73598-0bb4-4a72-b68d-a0a3c4634a66',
+      updatedAt: new Date('2026-01-01T13:00:00.000Z'),
+    });
+    const queryKey = messageHistoryQueryKey(conversationId);
+    queryClient.setQueryData(queryKey, createHistory([olderMessage]));
+
+    reconciler.start({queryClient});
+    realtime.emitEvent({message: newerMessage, type: 'message.created'});
+
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData<InfiniteData<MessagesPage>>(queryKey)?.pages[0]?.messages,
+      ).toEqual([newerMessage, olderMessage]),
+    );
+    queryClient.clear();
+  });
+
+  it('replaces existing cached messages by clientMessageId instead of duplicating them', async () => {
+    const queryClient = createQueryClient();
+    const realtime = new FakeRealtime();
+    const reconciler = new RealtimeQueryReconciler(realtime);
+    const optimisticMessage = createMessage({
+      content: 'Optimistic',
+      id: '747d2f11-adf9-4f33-bbdc-8d584bc5241c',
+    });
+    const confirmedMessage = createMessage({
+      content: 'Confirmed',
+      id: 'e1a73598-0bb4-4a72-b68d-a0a3c4634a66',
+    });
+    const queryKey = messageHistoryQueryKey(conversationId);
+    queryClient.setQueryData(queryKey, createHistory([optimisticMessage]));
+
+    reconciler.start({queryClient});
+    realtime.emitEvent({message: confirmedMessage, type: 'message.ack', deduplicated: true});
+
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData<InfiniteData<MessagesPage>>(queryKey)?.pages[0]?.messages,
+      ).toEqual([confirmedMessage]),
+    );
+    queryClient.clear();
+  });
+
+  it('moves a touched cached conversation to the top and invalidates the list for REST reconciliation', async () => {
+    const queryClient = createQueryClient();
+    const realtime = new FakeRealtime();
+    const reconciler = new RealtimeQueryReconciler(realtime);
+    const touchedConversation = createConversation();
+    const firstConversation = createConversation({
+      id: secondConversationId,
+      participants: [{...participant, joinedAt: new Date('2026-01-01T00:00:00.000Z')}],
+    });
+    queryClient.setQueryData(conversationsQueryKey, {
+      conversations: [firstConversation, touchedConversation],
+    });
+
+    reconciler.start({queryClient});
+    realtime.emitEvent({message: createMessage(), type: 'message.created'});
+
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData<{conversations: Conversation[]}>(conversationsQueryKey),
+      ).toEqual({
+        conversations: [touchedConversation, firstConversation],
+      }),
+    );
+    expect(queryClient.getQueryState(conversationsQueryKey)?.isInvalidated).toBe(true);
+    queryClient.clear();
+  });
+
+  it('invalidates conversations and cached histories after realtime reconnects', async () => {
+    const queryClient = createQueryClient();
+    const realtime = new FakeRealtime();
+    const reconciler = new RealtimeQueryReconciler(realtime);
+    const historyQueryKey = messageHistoryQueryKey(conversationId);
+    queryClient.setQueryData(conversationsQueryKey, {conversations: [createConversation()]});
+    queryClient.setQueryData(historyQueryKey, createHistory([createMessage()]));
+
+    reconciler.start({queryClient});
+    realtime.emitStatus('closed');
+    realtime.emitStatus('open');
+
+    await waitFor(() => {
+      expect(queryClient.getQueryState(conversationsQueryKey)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(historyQueryKey)?.isInvalidated).toBe(true);
+    });
+    queryClient.clear();
+  });
+});

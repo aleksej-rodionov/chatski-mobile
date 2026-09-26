@@ -2,7 +2,7 @@ import {QueryClient, QueryClientProvider, useQuery} from '@tanstack/react-query'
 import {useEffect, useRef, useState} from 'react';
 import {Stack} from 'expo-router/stack';
 
-import {messageOutbox} from '@/conversations';
+import {messageOutbox, realtimeQueryReconciler} from '@/conversations';
 import {realtimeConnection, type RealtimeConnectionStatus} from '@/realtime';
 import {usersApi} from '@/users';
 
@@ -16,10 +16,12 @@ export default function AppLayout() {
 
   useEffect(() => {
     realtimeConnection.start();
+    realtimeQueryReconciler.start({queryClient});
     void messageOutbox.start({queryClient});
 
     return () => {
       messageOutbox.stop();
+      realtimeQueryReconciler.stop();
       realtimeConnection.stop();
     };
   }, [queryClient]);

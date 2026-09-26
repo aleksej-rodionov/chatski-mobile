@@ -15,8 +15,8 @@ import {RestClientError} from '@/api';
 import type {ConversationUser, Message, MessageCursor, MessagesPage} from '@/domain';
 import {usersApi} from '@/users';
 
+import {messageHistoryQueryKey} from '../conversation-queries';
 import {conversationsApi} from '../conversations-api';
-import {messageHistoryQueryKey} from '../message-history-query';
 import type {OutgoingMessage} from '../message-outbox-storage';
 import {useConversationOutbox} from '../use-message-outbox';
 

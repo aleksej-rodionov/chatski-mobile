@@ -4,8 +4,8 @@ import {RestClientError} from '@/api';
 import type {Message, MessagesPage} from '@/domain';
 import {realtimeConnection, type RealtimeConnectionStatus, type RealtimeEvent} from '@/realtime';
 
+import {messageHistoryQueryKey} from './conversation-queries';
 import {conversationsApi} from './conversations-api';
-import {messageHistoryQueryKey} from './message-history-query';
 import {MessageOutboxStorage, type OutgoingMessage} from './message-outbox-storage';
 
 type Listener = (messages: OutgoingMessage[]) => void;
