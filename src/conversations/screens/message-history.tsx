@@ -1,5 +1,11 @@
-import {useInfiniteQuery, useQuery, type InfiniteData} from '@tanstack/react-query';
-import {useMemo, useRef, useState} from 'react';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+} from '@tanstack/react-query';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -15,7 +21,7 @@ import {RestClientError} from '@/api';
 import type {ConversationUser, Message, MessageCursor, MessagesPage} from '@/domain';
 import {usersApi} from '@/users';
 
-import {messageHistoryQueryKey} from '../conversation-queries';
+import {conversationsQueryKey, messageHistoryQueryKey} from '../conversation-queries';
 import {conversationsApi} from '../conversations-api';
 import type {OutgoingMessage} from '../message-outbox-storage';
 import {useConversationOutbox} from '../use-message-outbox';
@@ -51,10 +57,12 @@ function sortVisibleMessages(messages: VisibleMessage[]) {
 }
 
 export function MessageHistoryScreen({conversationId}: {conversationId: string}) {
+  const queryClient = useQueryClient();
   const [draft, setDraft] = useState('');
   const [sendError, setSendError] = useState<string | null>(null);
   const [isSendingDraft, setIsSendingDraft] = useState(false);
   const isSendingDraftRef = useRef(false);
+  const lastReadMarkerRef = useRef<string | null>(null);
   const profile = useQuery({
     queryKey: ['users', 'me'],
     queryFn: ({signal}) => usersApi.getCurrent(signal),
@@ -106,6 +114,40 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
   ]);
   const normalizedDraft = draft.trim();
   const canSend = normalizedDraft.length > 0 && currentUser !== undefined && !isSendingDraft;
+  const markRead = useMutation({
+    mutationFn: () => conversationsApi.markRead(conversationId),
+    onMutate: async () => {
+      await queryClient.cancelQueries({exact: true, queryKey: conversationsQueryKey});
+      queryClient.setQueryData<{conversations: {id: string; unreadCount: number}[]}>(
+        conversationsQueryKey,
+        current =>
+          current
+            ? {
+                conversations: current.conversations.map(conversation =>
+                  conversation.id === conversationId
+                    ? {...conversation, unreadCount: 0}
+                    : conversation,
+                ),
+              }
+            : current,
+      );
+    },
+    onSettled: async () => {
+      await queryClient.invalidateQueries({exact: true, queryKey: conversationsQueryKey});
+    },
+  });
+  const latestMessageId = messages.at(-1)?.id ?? null;
+
+  useEffect(() => {
+    const readMarker = latestMessageId ?? 'opened';
+
+    if (lastReadMarkerRef.current === readMarker || markRead.isPending) {
+      return;
+    }
+
+    lastReadMarkerRef.current = readMarker;
+    markRead.mutate();
+  }, [latestMessageId, markRead]);
 
   async function sendDraft() {
     if (!canSend || isSendingDraftRef.current) {

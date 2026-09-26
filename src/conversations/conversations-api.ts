@@ -37,6 +37,12 @@ export const conversationsApi = {
     });
   },
 
+  markRead(conversationId: string) {
+    return authenticatedRestClient.request(`/conversations/${conversationId}/read`, {
+      method: 'POST',
+    });
+  },
+
   sendMessage(
     {
       clientMessageId,

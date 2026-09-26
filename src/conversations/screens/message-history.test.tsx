@@ -2,9 +2,10 @@ import {QueryClient, QueryClientProvider} from '@tanstack/react-query';
 import {act, fireEvent, render, screen, waitFor} from '@testing-library/react-native';
 import type {PropsWithChildren} from 'react';
 
-import type {Message, MessageCursor} from '@/domain';
+import type {Conversation, Message, MessageCursor} from '@/domain';
 import {usersApi} from '@/users';
 
+import {conversationsQueryKey} from '../conversation-queries';
 import {conversationsApi} from '../conversations-api';
 import type {OutgoingMessage} from '../message-outbox-storage';
 import {useConversationOutbox} from '../use-message-outbox';
@@ -16,17 +17,22 @@ jest.mock('../use-message-outbox', () => ({
 
 const conversationId = '9160fc10-55dc-4e55-a6f9-dbd1cf1673d7';
 const sender = {id: '45b87159-58fb-420c-87e1-8343f702c9dc', username: 'alice'};
+const participant = {id: 'cd17e248-6fd9-417b-a3a0-79cfdd0882c5', username: 'bob'};
 const cursor: MessageCursor = {
   beforeCreatedAt: new Date('2026-01-01T00:00:00.000Z'),
   beforeId: '1df57c3f-4382-45c8-811b-49090a2c409b',
 };
 
-function wrapper({children}: PropsWithChildren) {
-  const client = new QueryClient({
+function createQueryClient() {
+  return new QueryClient({
     defaultOptions: {
       queries: {gcTime: Number.POSITIVE_INFINITY, retry: false},
     },
   });
+}
+
+function wrapper({children}: PropsWithChildren) {
+  const client = createQueryClient();
   return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 }
 
@@ -41,6 +47,25 @@ function createMessage(overrides: Partial<Message> = {}): Message {
     sender,
     senderId: sender.id,
     updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+    ...overrides,
+  };
+}
+
+function createConversation(overrides: Partial<Conversation> = {}): Conversation {
+  const createdAt = new Date('2026-01-01T00:00:00.000Z');
+
+  return {
+    createdAt,
+    creator: sender,
+    creatorId: sender.id,
+    id: conversationId,
+    participants: [
+      {...sender, joinedAt: createdAt},
+      {...participant, joinedAt: createdAt},
+    ],
+    type: 'DIRECT',
+    unreadCount: 2,
+    updatedAt: createdAt,
     ...overrides,
   };
 }
@@ -70,6 +95,7 @@ describe('<MessageHistoryScreen />', () => {
         updatedAt: new Date('2026-01-01T00:00:00.000Z'),
       },
     });
+    jest.spyOn(conversationsApi, 'markRead').mockResolvedValue(undefined);
     jest.mocked(useConversationOutbox).mockReturnValue({
       messages: [],
       retryMessage: jest.fn(),
@@ -95,6 +121,36 @@ describe('<MessageHistoryScreen />', () => {
     expect(await screen.findByText('Hello there')).toBeOnTheScreen();
     expect(screen.getByText('This message was deleted.')).toBeOnTheScreen();
     expect(screen.queryByText('Original content')).not.toBeOnTheScreen();
+  });
+
+  it('marks the opened conversation as read and clears cached unread count optimistically', async () => {
+    const client = createQueryClient();
+    client.setQueryData(conversationsQueryKey, {
+      conversations: [
+        createConversation(),
+        createConversation({id: '526d2c2a-f863-4f57-b840-8041a1ca9f7d'}),
+      ],
+    });
+    jest.spyOn(conversationsApi, 'listMessages').mockResolvedValue({
+      messages: [createMessage()],
+      nextCursor: null,
+    });
+    const markRead = jest.spyOn(conversationsApi, 'markRead').mockResolvedValue(undefined);
+
+    await render(<MessageHistoryScreen conversationId={conversationId} />, {
+      wrapper: ({children}: PropsWithChildren) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+
+    await waitFor(() => expect(markRead).toHaveBeenCalledWith(conversationId));
+    expect(client.getQueryData<{conversations: Conversation[]}>(conversationsQueryKey)).toEqual({
+      conversations: [
+        createConversation({unreadCount: 0}),
+        createConversation({id: '526d2c2a-f863-4f57-b840-8041a1ca9f7d'}),
+      ],
+    });
+    client.clear();
   });
 
   it('loads older messages with the next cursor and places them above newer messages', async () => {
