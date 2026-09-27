@@ -227,7 +227,7 @@ describe('<ConversationsScreen />', () => {
     await fireEvent.press(await screen.findByRole('button', {name: '@alice Start'}));
     await fireEvent.changeText(screen.getByLabelText('Find a person'), 'alice_');
 
-    const pendingResult = await screen.findByRole('button', {name: '@alice'});
+    const pendingResult = await screen.findByRole('button', {name: '@alice Start'});
     expect(pendingResult).toBeDisabled();
     await fireEvent.press(pendingResult);
     expect(createDirect).toHaveBeenCalledTimes(1);
@@ -235,5 +235,36 @@ describe('<ConversationsScreen />', () => {
     await act(async () => {
       resolveCreation?.({conversation});
     });
+  });
+
+  it('creates a group from selected search results', async () => {
+    const groupConversation: Conversation = {...conversation, type: 'GROUP'};
+    mockInitialData([], [groupConversation]);
+    jest.spyOn(usersApi, 'search').mockResolvedValue({users: [alice]});
+    const createGroup = jest
+      .spyOn(conversationsApi, 'createGroup')
+      .mockResolvedValue({conversation: groupConversation});
+    await render(<ConversationsScreen />, {wrapper});
+
+    await fireEvent.changeText(screen.getByLabelText('Find a person'), 'alice');
+    await fireEvent.press(await screen.findByRole('button', {name: '@alice Add to group'}));
+    await fireEvent.press(screen.getByRole('button', {name: 'Create group'}));
+
+    await waitFor(() => expect(createGroup).toHaveBeenCalledWith([alice.id]));
+    expect(await screen.findByText('Group conversation')).toBeOnTheScreen();
+    expect(screen.getByLabelText('Find a person')).toHaveDisplayValue('');
+  });
+
+  it('removes a selected group participant without searching again', async () => {
+    mockInitialData();
+    jest.spyOn(usersApi, 'search').mockResolvedValue({users: [alice]});
+    await render(<ConversationsScreen />, {wrapper});
+
+    await fireEvent.changeText(screen.getByLabelText('Find a person'), 'alice');
+    await fireEvent.press(await screen.findByRole('button', {name: '@alice Add to group'}));
+    await fireEvent.changeText(screen.getByLabelText('Find a person'), 'bob');
+    await fireEvent.press(screen.getByRole('button', {name: 'Remove @alice from group'}));
+
+    expect(screen.queryByRole('button', {name: 'Create group'})).not.toBeOnTheScreen();
   });
 });

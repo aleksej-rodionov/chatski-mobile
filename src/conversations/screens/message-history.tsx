@@ -5,7 +5,7 @@ import {
   useQueryClient,
   type InfiniteData,
 } from '@tanstack/react-query';
-import {useIsFocused} from 'expo-router';
+import {useIsFocused, useRouter} from 'expo-router';
 import {useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {
   ActivityIndicator,
@@ -20,10 +20,14 @@ import {
 } from 'react-native';
 
 import {RestClientError} from '@/api';
-import type {ConversationUser, Message, MessageCursor, MessagesPage} from '@/domain';
-import {usersApi} from '@/users';
+import type {Conversation, ConversationUser, Message, MessageCursor, MessagesPage} from '@/domain';
+import {userSearchSchema, usersApi} from '@/users';
 
-import {conversationsQueryKey, messageHistoryQueryKey} from '../conversation-queries';
+import {
+  conversationQueryKey,
+  conversationsQueryKey,
+  messageHistoryQueryKey,
+} from '../conversation-queries';
 import {conversationsApi} from '../conversations-api';
 import type {OutgoingMessage} from '../message-outbox-storage';
 import {useConversationOutbox} from '../use-message-outbox';
@@ -62,10 +66,14 @@ function sortVisibleMessages(messages: VisibleMessage[]) {
 
 export function MessageHistoryScreen({conversationId}: {conversationId: string}) {
   const queryClient = useQueryClient();
+  const router = useRouter();
   const [draft, setDraft] = useState('');
+  const [participantSearch, setParticipantSearch] = useState('');
   const [sendError, setSendError] = useState<string | null>(null);
+  const [hasLeftConversation, setHasLeftConversation] = useState(false);
   const [isSendingDraft, setIsSendingDraft] = useState(false);
   const isSendingDraftRef = useRef(false);
+  const leaveCleanupStartedRef = useRef(false);
   const readAttemptRef = useRef<{
     dataUpdatedAt: number;
     failed: boolean;
@@ -76,6 +84,79 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
     queryFn: ({signal}) => usersApi.getCurrent(signal),
   });
   const currentUser = profile.data?.user;
+  const conversation = useQuery({
+    enabled: !hasLeftConversation,
+    queryKey: conversationQueryKey(conversationId),
+    queryFn: ({signal}) => conversationsApi.get(conversationId, signal),
+    initialData: () => {
+      const cached = queryClient
+        .getQueryData<{conversations: Conversation[]}>(conversationsQueryKey)
+        ?.conversations.find(item => item.id === conversationId);
+      return cached ? {conversation: cached} : undefined;
+    },
+  });
+  const normalizedParticipantSearch = participantSearch.trim().toLowerCase();
+  const validParticipantSearch = userSearchSchema.safeParse(normalizedParticipantSearch);
+  const participantResults = useQuery({
+    enabled:
+      !hasLeftConversation &&
+      conversation.data?.conversation.type === 'GROUP' &&
+      validParticipantSearch.success,
+    queryKey: ['users', 'search', normalizedParticipantSearch],
+    queryFn: ({signal}) => usersApi.search(normalizedParticipantSearch, signal),
+  });
+  const participantIds = new Set(
+    conversation.data?.conversation.participants.map(participant => participant.id) ?? [],
+  );
+  const availableParticipants = (participantResults.data?.users ?? []).filter(
+    user => !participantIds.has(user.id),
+  );
+  const updateConversationCaches = (updated: Conversation) => {
+    queryClient.setQueryData(conversationQueryKey(conversationId), {conversation: updated});
+    queryClient.setQueryData<{conversations: Conversation[]}>(conversationsQueryKey, current =>
+      current
+        ? {
+            conversations: current.conversations.map(item =>
+              item.id === conversationId ? updated : item,
+            ),
+          }
+        : current,
+    );
+  };
+  const addParticipant = useMutation({
+    mutationFn: (participantId: string) =>
+      conversationsApi.addParticipants(conversationId, [participantId]),
+    onSuccess: ({conversation: updated}) => {
+      updateConversationCaches(updated);
+      setParticipantSearch('');
+    },
+  });
+  const leaveConversation = useMutation({
+    mutationFn: () => conversationsApi.leave(conversationId),
+    onSuccess: () => {
+      queryClient.setQueryData<{conversations: Conversation[]}>(conversationsQueryKey, current =>
+        current
+          ? {
+              conversations: current.conversations.filter(item => item.id !== conversationId),
+            }
+          : current,
+      );
+      setHasLeftConversation(true);
+    },
+  });
+  useEffect(() => {
+    if (!hasLeftConversation || leaveCleanupStartedRef.current) {
+      return;
+    }
+
+    leaveCleanupStartedRef.current = true;
+    void (async () => {
+      await queryClient.cancelQueries({queryKey: conversationQueryKey(conversationId)});
+      queryClient.removeQueries({queryKey: conversationQueryKey(conversationId)});
+      await queryClient.invalidateQueries({exact: true, queryKey: conversationsQueryKey});
+      router.replace('/');
+    })();
+  }, [conversationId, hasLeftConversation, queryClient, router]);
   const outbox = useConversationOutbox(conversationId, currentUser?.id);
   const history = useInfiniteQuery<
     MessagesPage,
@@ -84,6 +165,7 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
     ReturnType<typeof messageHistoryQueryKey>,
     MessageCursor | null
   >({
+    enabled: !hasLeftConversation,
     initialPageParam: null,
     queryKey: messageHistoryQueryKey(conversationId),
     queryFn: ({pageParam, signal}) =>
@@ -135,8 +217,8 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
     queryClient.setQueryData<UnreadCounts>(conversationsQueryKey, current =>
       current
         ? {
-            conversations: current.conversations.map(conversation =>
-              conversation.id === conversationId ? {...conversation, unreadCount} : conversation,
+            conversations: current.conversations.map(item =>
+              item.id === conversationId ? {...item, unreadCount} : item,
             ),
           }
         : current,
@@ -144,7 +226,7 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
   const getUnreadCount = () =>
     queryClient
       .getQueryData<UnreadCounts>(conversationsQueryKey)
-      ?.conversations.find(conversation => conversation.id === conversationId)?.unreadCount;
+      ?.conversations.find(item => item.id === conversationId)?.unreadCount;
   const markRead = useMutation({
     mutationFn: () => conversationsApi.markRead(conversationId),
     onMutate: async () => {
@@ -230,6 +312,109 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
           <Text selectable style={styles.heading}>
             Messages
           </Text>
+          {conversation.isPending ? (
+            <ActivityIndicator accessibilityLabel="Loading conversation details" />
+          ) : null}
+          {conversation.isError && !conversation.data ? (
+            <ErrorState
+              message={errorMessage(conversation.error, 'Could not load conversation details.')}
+              retry={() => void conversation.refetch()}
+            />
+          ) : null}
+          {conversation.data ? (
+            <View style={styles.participantsSection}>
+              <Text selectable style={styles.sectionTitle}>
+                Participants
+              </Text>
+              <Text selectable style={styles.participantNames}>
+                {conversation.data.conversation.participants
+                  .map(participant => `@${participant.username}`)
+                  .join(', ')}
+              </Text>
+              {conversation.data.conversation.type === 'GROUP' ? (
+                <>
+                  <TextInput
+                    accessibilityLabel="Find people to add"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    onChangeText={value => {
+                      setParticipantSearch(value);
+                      if (addParticipant.isError) addParticipant.reset();
+                    }}
+                    placeholder="Username or exact email"
+                    style={styles.participantInput}
+                    value={participantSearch}
+                  />
+                  {normalizedParticipantSearch && !validParticipantSearch.success ? (
+                    <Text selectable style={styles.hint}>
+                      Enter at least 2 username characters or a complete email.
+                    </Text>
+                  ) : null}
+                  {participantResults.isFetching ? (
+                    <ActivityIndicator accessibilityLabel="Searching users" />
+                  ) : null}
+                  {participantResults.isError ? (
+                    <ErrorState
+                      message={errorMessage(
+                        participantResults.error,
+                        'Could not search for users.',
+                      )}
+                      retry={() => void participantResults.refetch()}
+                    />
+                  ) : null}
+                  {addParticipant.isError ? (
+                    <Text selectable accessibilityLiveRegion="polite" style={styles.error}>
+                      {errorMessage(addParticipant.error, 'Could not add the participant.')}
+                    </Text>
+                  ) : null}
+                  {availableParticipants.map(user => (
+                    <View key={user.id} style={styles.participantResult}>
+                      <Text selectable style={styles.participantName}>
+                        @{user.username}
+                      </Text>
+                      <Pressable
+                        accessibilityLabel={`Add @${user.username}`}
+                        accessibilityRole="button"
+                        disabled={addParticipant.isPending || leaveConversation.isPending}
+                        onPress={() => addParticipant.mutate(user.id)}
+                      >
+                        {addParticipant.isPending ? (
+                          <ActivityIndicator />
+                        ) : (
+                          <Text style={styles.retry}>Add</Text>
+                        )}
+                      </Pressable>
+                    </View>
+                  ))}
+                  {validParticipantSearch.success &&
+                  participantResults.isSuccess &&
+                  availableParticipants.length === 0 ? (
+                    <Text selectable style={styles.hint}>
+                      No users available to add.
+                    </Text>
+                  ) : null}
+                  {leaveConversation.isError ? (
+                    <Text selectable accessibilityLiveRegion="polite" style={styles.error}>
+                      {errorMessage(leaveConversation.error, 'Could not leave the conversation.')}
+                    </Text>
+                  ) : null}
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={leaveConversation.isPending || addParticipant.isPending}
+                    onPress={() => leaveConversation.mutate()}
+                    style={({pressed}) => [
+                      styles.leaveButton,
+                      (leaveConversation.isPending || addParticipant.isPending) &&
+                        styles.disabledButton,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <Text style={styles.leaveButtonText}>Leave group</Text>
+                  </Pressable>
+                </>
+              ) : null}
+            </View>
+          ) : null}
           {history.isPending ? <ActivityIndicator accessibilityLabel="Loading messages" /> : null}
           {history.isError ? (
             <ErrorState
@@ -428,6 +613,7 @@ const styles = StyleSheet.create({
   failedStatus: {color: '#c5221f', fontSize: 12, fontWeight: '600'},
   header: {gap: 16},
   heading: {color: '#17212b', fontSize: 28, fontWeight: '700'},
+  hint: {color: '#68727d', fontSize: 14},
   input: {
     backgroundColor: '#ffffff',
     borderColor: '#c9ced6',
@@ -451,6 +637,8 @@ const styles = StyleSheet.create({
     minHeight: 48,
   },
   loadMoreText: {color: '#1677ff', fontWeight: '600'},
+  leaveButton: {alignSelf: 'flex-start', paddingVertical: 8},
+  leaveButtonText: {color: '#c5221f', fontSize: 16, fontWeight: '600'},
   messageRow: {
     backgroundColor: '#ffffff',
     borderColor: '#e3e6ea',
@@ -463,8 +651,40 @@ const styles = StyleSheet.create({
   outboxStatusRow: {alignItems: 'center', flexDirection: 'row', gap: 12},
   pendingMessageRow: {borderColor: '#a8c7fa'},
   pendingStatus: {color: '#68727d', fontSize: 12, fontWeight: '600'},
+  participantInput: {
+    backgroundColor: '#ffffff',
+    borderColor: '#c9ced6',
+    borderCurve: 'continuous',
+    borderRadius: 12,
+    borderWidth: 1,
+    color: '#17212b',
+    fontSize: 16,
+    minHeight: 48,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  participantName: {color: '#17212b', fontSize: 16, fontWeight: '500'},
+  participantNames: {color: '#68727d', fontSize: 15, lineHeight: 21},
+  participantResult: {
+    alignItems: 'center',
+    backgroundColor: '#ffffff',
+    borderCurve: 'continuous',
+    borderRadius: 12,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    minHeight: 48,
+    paddingHorizontal: 14,
+  },
+  participantsSection: {
+    backgroundColor: '#f4f6f8',
+    borderCurve: 'continuous',
+    borderRadius: 16,
+    gap: 10,
+    padding: 16,
+  },
   pressed: {opacity: 0.7},
   retry: {color: '#1677ff', fontWeight: '600'},
+  sectionTitle: {color: '#17212b', fontSize: 18, fontWeight: '600'},
   sendButton: {
     alignItems: 'center',
     alignSelf: 'flex-end',
