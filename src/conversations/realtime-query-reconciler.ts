@@ -3,7 +3,11 @@ import {QueryClient, type InfiniteData, type Query, type QueryKey} from '@tansta
 import type {Conversation, ConversationParticipant, Message, MessagesPage} from '@/domain';
 import {realtimeConnection, type RealtimeConnectionStatus, type RealtimeEvent} from '@/realtime';
 
-import {conversationsQueryKey, messageHistoryQueryKey} from './conversation-queries';
+import {
+  conversationQueryKey,
+  conversationsQueryKey,
+  messageHistoryQueryKey,
+} from './conversation-queries';
 
 type Unsubscribe = () => void;
 
@@ -14,6 +18,10 @@ type Realtime = {
 
 type StartOptions = {
   queryClient: QueryClient;
+};
+
+type ConversationResponse = {
+  conversation: Conversation;
 };
 
 type ConversationsResponse = {
@@ -149,26 +157,35 @@ export class RealtimeQueryReconciler {
       return;
     }
 
-    if (event.type === 'participant.added') {
-      queryClient.setQueryData<ConversationsResponse>(conversationsQueryKey, current =>
-        updateConversationParticipants(current, event.conversationId, participants => [
-          ...participants,
-          ...event.participants.filter(
-            added => !participants.some(participant => participant.id === added.id),
-          ),
-        ]),
-      );
-      await this.invalidateAfterInFlight(queryClient, conversationsQueryKey);
-      return;
-    }
+    if (event.type === 'participant.added' || event.type === 'participant.left') {
+      const update = (participants: ConversationParticipant[]) =>
+        event.type === 'participant.added'
+          ? [
+              ...participants,
+              ...event.participants.filter(
+                added => !participants.some(participant => participant.id === added.id),
+              ),
+            ]
+          : participants.filter(participant => participant.id !== event.participant.id);
+      const detailQueryKey = conversationQueryKey(event.conversationId);
 
-    if (event.type === 'participant.left') {
       queryClient.setQueryData<ConversationsResponse>(conversationsQueryKey, current =>
-        updateConversationParticipants(current, event.conversationId, participants =>
-          participants.filter(participant => participant.id !== event.participant.id),
-        ),
+        updateConversationParticipants(current, event.conversationId, update),
       );
-      await this.invalidateAfterInFlight(queryClient, conversationsQueryKey);
+      queryClient.setQueryData<ConversationResponse>(detailQueryKey, current =>
+        current
+          ? {
+              conversation: {
+                ...current.conversation,
+                participants: update(current.conversation.participants),
+              },
+            }
+          : current,
+      );
+      await Promise.all([
+        this.invalidateAfterInFlight(queryClient, conversationsQueryKey),
+        this.invalidateAfterInFlight(queryClient, detailQueryKey),
+      ]);
       return;
     }
 

@@ -153,8 +153,8 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
     void (async () => {
       await queryClient.cancelQueries({queryKey: conversationQueryKey(conversationId)});
       queryClient.removeQueries({queryKey: conversationQueryKey(conversationId)});
-      await queryClient.invalidateQueries({exact: true, queryKey: conversationsQueryKey});
       router.replace('/');
+      void queryClient.invalidateQueries({exact: true, queryKey: conversationsQueryKey});
     })();
   }, [conversationId, hasLeftConversation, queryClient, router]);
   const outbox = useConversationOutbox(conversationId, currentUser?.id);
