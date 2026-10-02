@@ -292,6 +292,50 @@ export class MessageOutbox {
     this.requestDrain();
   }
 
+  async removeConversation(conversationId: string): Promise<void> {
+    const lifecycleGeneration = this.lifecycleGeneration;
+
+    await this.runMutation(async () => {
+      if (!this.isCurrentLifecycle(lifecycleGeneration) || this.ownerId === null) {
+        return;
+      }
+
+      const removedMessages = this.messages.filter(
+        message => message.conversationId === conversationId,
+      );
+      if (removedMessages.length === 0) {
+        return;
+      }
+
+      removedMessages.forEach(({clientMessageId}) => {
+        const request = this.restRequests.get(clientMessageId);
+        if (request) {
+          clearTimeout(request.timer);
+          request.controller.abort();
+          this.restRequests.delete(clientMessageId);
+        }
+        this.clearWebsocketSendTracking(clientMessageId);
+        this.clearConfirmationCleanupTimer(clientMessageId);
+        this.confirmationCleanups.delete(clientMessageId);
+      });
+
+      const previousMessages = this.messages;
+      const nextMessages = this.messages.filter(
+        message => message.conversationId !== conversationId,
+      );
+      this.messages = nextMessages;
+      try {
+        await this.persist();
+      } catch (error) {
+        if (this.messages === nextMessages) {
+          this.messages = previousMessages;
+        }
+        throw error;
+      }
+      this.emit();
+    });
+  }
+
   private async drain(): Promise<void> {
     if (!this.started || this.ownerId === null) {
       return;
@@ -347,7 +391,10 @@ export class MessageOutbox {
   private async send(message: OutgoingMessage, lifecycleGeneration: number): Promise<void> {
     const guard = {lifecycleGeneration, ownerId: message.ownerId};
 
-    if (!this.matchesLifecycleGuard(guard)) {
+    if (
+      !this.matchesLifecycleGuard(guard) ||
+      !this.hasMessage(message.clientMessageId, message.ownerId)
+    ) {
       return;
     }
 

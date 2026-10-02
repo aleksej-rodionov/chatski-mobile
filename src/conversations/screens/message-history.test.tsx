@@ -110,6 +110,7 @@ describe('<MessageHistoryScreen />', () => {
     jest.spyOn(conversationsApi, 'get').mockResolvedValue({conversation: createConversation()});
     jest.mocked(useConversationOutbox).mockReturnValue({
       messages: [],
+      removeConversationMessages: jest.fn().mockResolvedValue(undefined),
       retryMessage: jest.fn(),
       sendMessage: jest.fn(),
     });
@@ -400,6 +401,7 @@ describe('<MessageHistoryScreen />', () => {
     const sendMessage = jest.fn().mockResolvedValue(createOutgoingMessage());
     jest.mocked(useConversationOutbox).mockReturnValue({
       messages: [],
+      removeConversationMessages: jest.fn().mockResolvedValue(undefined),
       retryMessage: jest.fn(),
       sendMessage,
     });
@@ -431,6 +433,7 @@ describe('<MessageHistoryScreen />', () => {
     });
     jest.mocked(useConversationOutbox).mockReturnValue({
       messages: [],
+      removeConversationMessages: jest.fn().mockResolvedValue(undefined),
       retryMessage: jest.fn(),
       sendMessage,
     });
@@ -462,6 +465,7 @@ describe('<MessageHistoryScreen />', () => {
     });
     jest.mocked(useConversationOutbox).mockReturnValue({
       messages: [],
+      removeConversationMessages: jest.fn().mockResolvedValue(undefined),
       retryMessage: jest.fn(),
       sendMessage,
     });
@@ -498,6 +502,7 @@ describe('<MessageHistoryScreen />', () => {
     });
     jest.mocked(useConversationOutbox).mockReturnValue({
       messages: [],
+      removeConversationMessages: jest.fn().mockResolvedValue(undefined),
       retryMessage: jest.fn(),
       sendMessage,
     });
@@ -525,6 +530,7 @@ describe('<MessageHistoryScreen />', () => {
     });
     jest.mocked(useConversationOutbox).mockReturnValue({
       messages: [],
+      removeConversationMessages: jest.fn().mockResolvedValue(undefined),
       retryMessage: jest.fn(),
       sendMessage: jest.fn().mockRejectedValue(new Error('storage failed')),
     });
@@ -565,6 +571,7 @@ describe('<MessageHistoryScreen />', () => {
           updatedAt: new Date('2026-01-01T00:00:00.000Z'),
         },
       ],
+      removeConversationMessages: jest.fn().mockResolvedValue(undefined),
       retryMessage,
       sendMessage: jest.fn(),
     });
@@ -576,7 +583,7 @@ describe('<MessageHistoryScreen />', () => {
     expect(retryMessage).toHaveBeenCalledWith('066fd745-b52c-4220-a496-7851cbdf5043');
   });
 
-  it('shows participants and adds a person to a group', async () => {
+  it('adds a person to a group and revalidates over a stale add response', async () => {
     const group = createConversation({type: 'GROUP'});
     const charlie = {id: '7cc93fc7-cb8e-48d6-915d-b514f55fdb13', username: 'charlie'};
     const updated = {
@@ -591,9 +598,13 @@ describe('<MessageHistoryScreen />', () => {
       .spyOn(conversationsApi, 'listMessages')
       .mockResolvedValue({messages: [], nextCursor: null});
     jest.spyOn(usersApi, 'search').mockResolvedValue({users: [charlie]});
+    const get = jest.spyOn(conversationsApi, 'get');
     const addParticipants = jest
       .spyOn(conversationsApi, 'addParticipants')
-      .mockResolvedValue({conversation: updated});
+      .mockImplementation(async () => {
+        get.mockResolvedValue({conversation: updated});
+        return {conversation: group};
+      });
 
     await render(<MessageHistoryScreen conversationId={conversationId} />, {wrapper});
     expect(await screen.findByText('@alice, @bob')).toBeOnTheScreen();
@@ -618,6 +629,13 @@ describe('<MessageHistoryScreen />', () => {
       .spyOn(conversationsApi, 'listMessages')
       .mockResolvedValue({messages: [], nextCursor: null});
     const leave = jest.spyOn(conversationsApi, 'leave').mockResolvedValue(undefined);
+    const removeConversationMessages = jest.fn().mockResolvedValue(undefined);
+    jest.mocked(useConversationOutbox).mockReturnValue({
+      messages: [],
+      removeConversationMessages,
+      retryMessage: jest.fn(),
+      sendMessage: jest.fn(),
+    });
 
     await render(<MessageHistoryScreen conversationId={conversationId} />, {
       wrapper: ({children}: PropsWithChildren) => (
@@ -628,6 +646,7 @@ describe('<MessageHistoryScreen />', () => {
 
     await waitFor(() => expect(leave).toHaveBeenCalledWith(conversationId));
     await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/'));
+    expect(removeConversationMessages).toHaveBeenCalled();
     expect(
       client.getQueryData<{conversations: Conversation[]}>(conversationsQueryKey)?.conversations,
     ).toEqual([]);

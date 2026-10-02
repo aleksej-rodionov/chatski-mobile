@@ -10,6 +10,7 @@ import {MessageOutbox} from './message-outbox';
 import type {OutgoingMessage} from './message-outbox-storage';
 
 const conversationId = '9160fc10-55dc-4e55-a6f9-dbd1cf1673d7';
+const otherConversationId = 'c0b5f1a8-8a0e-4d8b-9a37-2a4a3c8f6f11';
 const clientMessageId = '066fd745-b52c-4220-a496-7851cbdf5043';
 const secondClientMessageId = '4de954c6-dff4-47fb-b64b-b6f1e4ce08e0';
 const sender = {id: '45b87159-58fb-420c-87e1-8343f702c9dc', username: 'alice'};
@@ -280,6 +281,63 @@ describe('MessageOutbox', () => {
     expect(harness.outbox.snapshot()).toMatchObject([
       {clientMessageId, lastError: 'validation failed', status: 'failed'},
     ]);
+  });
+
+  it('removes durable messages of a left conversation and aborts their pending sends', async () => {
+    const harness = createHarness({
+      initialStatus: 'closed',
+      storageMessages: [
+        createOutgoingMessage({status: 'failed'}),
+        createOutgoingMessage({
+          clientMessageId: secondClientMessageId,
+          conversationId: otherConversationId,
+          status: 'failed',
+        }),
+      ],
+    });
+
+    await harness.outbox.start();
+    await harness.outbox.setOwner(ownerId);
+    harness.api.sendMessage.mockImplementationOnce((_message, signal) =>
+      pendingUntilAborted(signal),
+    );
+    await harness.outbox.retry(clientMessageId);
+    await flushPromises();
+    const signal = harness.api.sendMessage.mock.calls[0]?.[1];
+
+    await harness.outbox.removeConversation(conversationId);
+    await flushPromises();
+
+    expect(signal?.aborted).toBe(true);
+    expect(harness.outbox.snapshot()).toMatchObject([
+      {clientMessageId: secondClientMessageId, conversationId: otherConversationId},
+    ]);
+    expect(harness.storage.messages).toEqual(harness.outbox.snapshot());
+  });
+
+  it('does not send a queued message removed while the drain is in progress', async () => {
+    const firstSend = createDeferred<{message: Message}>();
+    const harness = createHarness({
+      initialStatus: 'closed',
+      storageMessages: [
+        createOutgoingMessage({conversationId: otherConversationId}),
+        createOutgoingMessage({clientMessageId: secondClientMessageId}),
+      ],
+    });
+    harness.api.sendMessage.mockImplementationOnce(() => firstSend.promise);
+
+    await harness.outbox.start();
+    await harness.outbox.setOwner(ownerId);
+    await flushPromises();
+    await harness.outbox.removeConversation(conversationId);
+    firstSend.resolve({message: createMessage({conversationId: otherConversationId})});
+    await waitFor(() => expect(harness.outbox.snapshot()).toEqual([]));
+    await flushPromises();
+
+    expect(harness.api.sendMessage).toHaveBeenCalledTimes(1);
+    expect(harness.api.sendMessage.mock.calls[0]?.[0]).toMatchObject({
+      conversationId: otherConversationId,
+    });
   });
 
   it('reschedules queued messages after retryable REST failures', async () => {

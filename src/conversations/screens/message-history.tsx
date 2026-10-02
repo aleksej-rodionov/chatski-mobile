@@ -129,8 +129,14 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
     onSuccess: ({conversation: updated}) => {
       updateConversationCaches(updated);
       setParticipantSearch('');
+      void queryClient.invalidateQueries({
+        exact: true,
+        queryKey: conversationQueryKey(conversationId),
+      });
+      void queryClient.invalidateQueries({exact: true, queryKey: conversationsQueryKey});
     },
   });
+  const outbox = useConversationOutbox(conversationId, currentUser?.id);
   const leaveConversation = useMutation({
     mutationFn: () => conversationsApi.leave(conversationId),
     onSuccess: () => {
@@ -141,6 +147,7 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
             }
           : current,
       );
+      void outbox.removeConversationMessages().catch(() => undefined);
       setHasLeftConversation(true);
     },
   });
@@ -157,7 +164,6 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
       void queryClient.invalidateQueries({exact: true, queryKey: conversationsQueryKey});
     })();
   }, [conversationId, hasLeftConversation, queryClient, router]);
-  const outbox = useConversationOutbox(conversationId, currentUser?.id);
   const history = useInfiniteQuery<
     MessagesPage,
     Error,
