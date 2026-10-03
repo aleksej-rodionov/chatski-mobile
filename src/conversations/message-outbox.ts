@@ -346,17 +346,28 @@ export class MessageOutbox {
   }
 
   private async persistConversationRemovals(): Promise<void> {
+    const lifecycleGeneration = this.lifecycleGeneration;
+
     try {
       await this.runMutation(async () => {
         let hasFailure = false;
         let firstError: unknown;
 
-        for (const [ownerId, conversationIds] of [...this.pendingConversationRemovals]) {
+        for (const [ownerId, pendingConversationIds] of [...this.pendingConversationRemovals]) {
+          if (this.lifecycleGeneration !== lifecycleGeneration) {
+            return;
+          }
+
+          const conversationIds = new Set(pendingConversationIds);
           try {
             if (this.ownerId === ownerId) {
               await this.persist();
             } else {
               const messages = await this.storage.load(ownerId);
+              if (this.lifecycleGeneration !== lifecycleGeneration) {
+                return;
+              }
+
               const remainingMessages = messages.filter(
                 message => !conversationIds.has(message.conversationId),
               );
@@ -364,7 +375,9 @@ export class MessageOutbox {
                 await this.storage.save(ownerId, remainingMessages);
               }
             }
-            this.pendingConversationRemovals.delete(ownerId);
+            conversationIds.forEach(conversationId =>
+              this.deletePendingConversationRemoval(ownerId, conversationId),
+            );
           } catch (error) {
             if (!hasFailure) {
               hasFailure = true;

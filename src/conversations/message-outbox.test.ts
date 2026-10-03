@@ -360,6 +360,45 @@ describe('MessageOutbox', () => {
     expect(storedMessages.get(otherOwnerId)).toHaveLength(1);
   });
 
+  it('keeps removals added by a restarted outbox when a stale removal pass finishes', async () => {
+    const staleLoad = createDeferred<OutgoingMessage[]>();
+    const storedMessages = new Map<string, OutgoingMessage[]>([
+      [
+        ownerId,
+        [
+          createOutgoingMessage(),
+          createOutgoingMessage({
+            clientMessageId: secondClientMessageId,
+            conversationId: otherConversationId,
+          }),
+        ],
+      ],
+    ]);
+    const harness = createHarness({initialStatus: 'paused'});
+    const loadStored = async (loadedOwnerId: string) => storedMessages.get(loadedOwnerId) ?? [];
+    const saveStored = async (savedOwnerId: string, messages: OutgoingMessage[]) => {
+      storedMessages.set(savedOwnerId, messages);
+    };
+    harness.storage.load.mockImplementation(loadStored);
+    harness.storage.save.mockImplementation(saveStored);
+
+    await harness.outbox.start();
+    harness.storage.load.mockImplementationOnce(() => staleLoad.promise);
+    const staleRemoval = harness.outbox.removeConversation(conversationId, ownerId);
+    await flushPromises();
+    harness.outbox.stop();
+    harness.storage.save.mockRejectedValue(new Error('storage failed'));
+    await harness.outbox.start();
+    await harness.outbox.removeConversation(otherConversationId, ownerId);
+    harness.storage.save.mockImplementation(saveStored);
+    staleLoad.resolve(await loadStored(ownerId));
+    await staleRemoval;
+    await harness.outbox.setOwner(ownerId);
+
+    expect(harness.outbox.snapshot()).toEqual([]);
+    expect(storedMessages.get(ownerId)).toEqual([]);
+  });
+
   it('keeps a removal pending for its owner when another owner enqueues', async () => {
     const otherOwnerId = 'b2f3c6a1-7d2e-4f55-9c1a-0e8d4b6a2f10';
     const storedMessages = new Map<string, OutgoingMessage[]>([
