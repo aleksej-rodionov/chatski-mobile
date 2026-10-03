@@ -97,7 +97,7 @@ export class MessageOutbox {
   private messages: OutgoingMessage[] = [];
   private mutationPromise: Promise<void> = Promise.resolve();
   private ownerId: string | null = null;
-  private readonly pendingConversationRemovals = new Map<string, string>();
+  private readonly pendingConversationRemovals = new Map<string, Set<string>>();
   private queryClient: QueryClient | null = null;
   private realtimeStatus: RealtimeConnectionStatus = 'closed';
   private readonly restRequests = new Map<string, PendingRestRequest>();
@@ -166,6 +166,9 @@ export class MessageOutbox {
       }),
     );
     this.requestDrain();
+    if (this.pendingConversationRemovals.size > 0) {
+      void this.persistConversationRemovals().catch(() => undefined);
+    }
   }
 
   stop(): void {
@@ -178,6 +181,7 @@ export class MessageOutbox {
     this.drainPromise = null;
     this.drainRequested = false;
     this.clearOwnerScopedEphemeralState();
+    this.clearConversationRemovalTimer();
     this.mutationPromise = Promise.resolve();
     this.ownerId = null;
     this.messages = [];
@@ -251,7 +255,7 @@ export class MessageOutbox {
       if (!this.isCurrentLifecycle(lifecycleGeneration) || this.ownerId !== ownerId) {
         throw new Error('Cannot enqueue a message after the active user changed');
       }
-      this.pendingConversationRemovals.delete(conversationId);
+      this.deletePendingConversationRemoval(ownerId, conversationId);
 
       const now = this.now();
       const outgoingMessage: OutgoingMessage = {
@@ -298,7 +302,9 @@ export class MessageOutbox {
 
   async removeConversation(conversationId: string, ownerId: string): Promise<void> {
     await this.runMutation(async () => {
-      this.pendingConversationRemovals.set(conversationId, ownerId);
+      const conversationIds = this.pendingConversationRemovals.get(ownerId) ?? new Set<string>();
+      conversationIds.add(conversationId);
+      this.pendingConversationRemovals.set(ownerId, conversationIds);
 
       if (this.ownerId === ownerId) {
         this.discardConversationMessages(conversationId);
@@ -331,48 +337,62 @@ export class MessageOutbox {
     this.emit();
   }
 
-  private pendingConversationRemovalIds(ownerId: string): string[] {
-    return [...this.pendingConversationRemovals]
-      .filter(([, removalOwnerId]) => removalOwnerId === ownerId)
-      .map(([conversationId]) => conversationId);
+  private deletePendingConversationRemoval(ownerId: string, conversationId: string): void {
+    const conversationIds = this.pendingConversationRemovals.get(ownerId);
+    conversationIds?.delete(conversationId);
+    if (conversationIds?.size === 0) {
+      this.pendingConversationRemovals.delete(ownerId);
+    }
   }
 
   private async persistConversationRemovals(): Promise<void> {
-    const lifecycleGeneration = this.lifecycleGeneration;
-
     try {
       await this.runMutation(async () => {
-        const ownerId = this.ownerId;
-        if (!this.isCurrentLifecycle(lifecycleGeneration) || ownerId === null) {
-          return;
+        let hasFailure = false;
+        let firstError: unknown;
+
+        for (const [ownerId, conversationIds] of [...this.pendingConversationRemovals]) {
+          try {
+            if (this.ownerId === ownerId) {
+              await this.persist();
+            } else {
+              const messages = await this.storage.load(ownerId);
+              const remainingMessages = messages.filter(
+                message => !conversationIds.has(message.conversationId),
+              );
+              if (remainingMessages.length !== messages.length) {
+                await this.storage.save(ownerId, remainingMessages);
+              }
+            }
+            this.pendingConversationRemovals.delete(ownerId);
+          } catch (error) {
+            if (!hasFailure) {
+              hasFailure = true;
+              firstError = error;
+            }
+          }
         }
 
-        const conversationIds = this.pendingConversationRemovalIds(ownerId);
-        if (conversationIds.length === 0) {
-          return;
+        if (hasFailure) {
+          throw firstError;
         }
-
-        await this.persist();
-        conversationIds.forEach(conversationId =>
-          this.pendingConversationRemovals.delete(conversationId),
-        );
       });
       this.conversationRemovalAttemptCount = 0;
     } catch (error) {
-      this.scheduleConversationRemovalRetry(lifecycleGeneration);
+      this.scheduleConversationRemovalRetry();
       throw error;
     }
   }
 
-  private scheduleConversationRemovalRetry(lifecycleGeneration: number): void {
-    if (!this.isCurrentLifecycle(lifecycleGeneration) || this.conversationRemovalTimer !== null) {
+  private scheduleConversationRemovalRetry(): void {
+    if (!this.started || this.conversationRemovalTimer !== null) {
       return;
     }
 
     this.conversationRemovalAttemptCount += 1;
     this.conversationRemovalTimer = setTimeout(() => {
       this.conversationRemovalTimer = null;
-      if (this.isCurrentLifecycle(lifecycleGeneration)) {
+      if (this.started) {
         void this.persistConversationRemovals().catch(() => undefined);
       }
     }, this.retryDelayForAttempt(this.conversationRemovalAttemptCount));
@@ -937,7 +957,6 @@ export class MessageOutbox {
 
   private clearOwnerScopedEphemeralState(): void {
     this.abortRestRequests();
-    this.clearConversationRemovalTimer();
     this.clearRetryTimer();
     this.clearConfirmationCleanupTimers();
     this.clearWebsocketConfirmationTimers();
@@ -976,7 +995,7 @@ export class MessageOutbox {
       return;
     }
 
-    const removedConversationIds = new Set(this.pendingConversationRemovalIds(ownerId));
+    const removedConversationIds = new Set(this.pendingConversationRemovals.get(ownerId));
     const messages = (await this.storage.load(ownerId))
       .filter(message => !removedConversationIds.has(message.conversationId))
       .map(message =>
@@ -1005,7 +1024,7 @@ export class MessageOutbox {
       throw error;
     }
     removedConversationIds.forEach(conversationId =>
-      this.pendingConversationRemovals.delete(conversationId),
+      this.deletePendingConversationRemoval(ownerId, conversationId),
     );
     this.emit();
   }
