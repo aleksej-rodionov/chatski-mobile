@@ -124,11 +124,13 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
     );
   };
   const addParticipant = useMutation({
-    mutationFn: (participantId: string) =>
+    mutationFn: ({participantId}: {participantId: string; search: string}) =>
       conversationsApi.addParticipants(conversationId, [participantId]),
-    onSuccess: ({conversation: updated}) => {
+    onSuccess: ({conversation: updated}, {search: submittedSearch}) => {
       updateConversationCaches(updated);
-      setParticipantSearch('');
+      setParticipantSearch(currentSearch =>
+        currentSearch.trim().toLowerCase() === submittedSearch ? '' : currentSearch,
+      );
       void queryClient.invalidateQueries({
         exact: true,
         queryKey: conversationQueryKey(conversationId),
@@ -395,7 +397,12 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
                         accessibilityLabel={`Add @${user.username}`}
                         accessibilityRole="button"
                         disabled={addParticipant.isPending || leaveConversation.isPending}
-                        onPress={() => addParticipant.mutate(user.id)}
+                        onPress={() =>
+                          addParticipant.mutate({
+                            participantId: user.id,
+                            search: normalizedParticipantSearch,
+                          })
+                        }
                       >
                         {addParticipant.isPending ? (
                           <ActivityIndicator />
@@ -472,7 +479,7 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
         <MessageRow
           item={item}
           retry={
-            item.kind === 'outbox' && item.item.status === 'failed'
+            item.kind === 'outbox' && item.item.status === 'failed' && !isLeavingConversation
               ? () => void outbox.retryMessage(item.item.clientMessageId)
               : undefined
           }

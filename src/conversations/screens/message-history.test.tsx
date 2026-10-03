@@ -615,7 +615,33 @@ describe('<MessageHistoryScreen />', () => {
     expect(await screen.findByText('@alice, @bob, @charlie')).toBeOnTheScreen();
   });
 
-  it('disables the composer while leaving a group', async () => {
+  it('keeps a participant search edited while an addition is pending', async () => {
+    const group = createConversation({type: 'GROUP'});
+    const charlie = {id: '7cc93fc7-cb8e-48d6-915d-b514f55fdb13', username: 'charlie'};
+    let resolveAddition!: (value: {conversation: Conversation}) => void;
+    const get = jest.spyOn(conversationsApi, 'get').mockResolvedValue({conversation: group});
+    jest
+      .spyOn(conversationsApi, 'listMessages')
+      .mockResolvedValue({messages: [], nextCursor: null});
+    jest.spyOn(usersApi, 'search').mockResolvedValue({users: [charlie]});
+    jest.spyOn(conversationsApi, 'addParticipants').mockReturnValue(
+      new Promise(resolve => {
+        resolveAddition = resolve;
+      }),
+    );
+
+    await render(<MessageHistoryScreen conversationId={conversationId} />, {wrapper});
+    await fireEvent.changeText(await screen.findByLabelText('Find people to add'), 'charlie');
+    await fireEvent.press(await screen.findByRole('button', {name: 'Add @charlie'}));
+    await fireEvent.changeText(screen.getByLabelText('Find people to add'), 'dave');
+    const getCallCount = get.mock.calls.length;
+    resolveAddition({conversation: group});
+
+    await waitFor(() => expect(get.mock.calls.length).toBeGreaterThan(getCallCount));
+    expect(screen.getByLabelText('Find people to add').props.value).toBe('dave');
+  });
+
+  it('disables the composer and retries while leaving a group', async () => {
     const group = createConversation({type: 'GROUP'});
     jest.spyOn(conversationsApi, 'get').mockResolvedValue({conversation: group});
     jest
@@ -624,7 +650,19 @@ describe('<MessageHistoryScreen />', () => {
     jest.spyOn(conversationsApi, 'leave').mockReturnValue(new Promise(() => undefined));
     const sendMessage = jest.fn();
     jest.mocked(useConversationOutbox).mockReturnValue({
-      messages: [],
+      messages: [
+        {
+          attemptCount: 1,
+          clientMessageId: '066fd745-b52c-4220-a496-7851cbdf5043',
+          content: 'Still here',
+          conversationId,
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+          lastError: 'validation failed',
+          ownerId: sender.id,
+          status: 'failed',
+          updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+      ],
       removeConversationMessages: jest.fn().mockResolvedValue(undefined),
       retryMessage: jest.fn(),
       sendMessage,
@@ -646,6 +684,7 @@ describe('<MessageHistoryScreen />', () => {
       );
       expect(screen.getByLabelText('Message').props.editable).toBe(false);
     });
+    expect(screen.queryByRole('button', {name: 'Retry'})).not.toBeOnTheScreen();
     await fireEvent.press(screen.getByRole('button', {name: 'Send'}));
     expect(sendMessage).not.toHaveBeenCalled();
   });
