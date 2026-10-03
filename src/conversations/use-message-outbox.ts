@@ -39,8 +39,8 @@ export function useConversationOutbox(conversationId: string, ownerId: string | 
   );
 
   const removeConversationMessages = useCallback(
-    () => messageOutbox.removeConversation(conversationId),
-    [conversationId],
+    () => messageOutbox.removeConversation(conversationId, ownerId ?? null),
+    [conversationId, ownerId],
   );
 
   return {messages: conversationMessages, removeConversationMessages, retryMessage, sendMessage};

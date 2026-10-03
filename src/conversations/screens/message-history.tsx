@@ -147,7 +147,7 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
             }
           : current,
       );
-      void outbox.removeConversationMessages().catch(() => undefined);
+      void outbox.removeConversationMessages();
       setHasLeftConversation(true);
     },
   });

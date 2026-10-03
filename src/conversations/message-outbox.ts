@@ -91,10 +91,13 @@ export class MessageOutbox {
   private drainPromise: Promise<void> | null = null;
   private readonly confirmationCleanups = new Map<string, PendingConfirmationCleanup>();
   private readonly confirmationCleanupTimers = new Map<string, TimerHandle>();
+  private conversationRemovalAttemptCount = 0;
+  private conversationRemovalTimer: TimerHandle | null = null;
   private lifecycleGeneration = 0;
   private messages: OutgoingMessage[] = [];
   private mutationPromise: Promise<void> = Promise.resolve();
   private ownerId: string | null = null;
+  private readonly pendingConversationRemovals = new Map<string, string | null>();
   private queryClient: QueryClient | null = null;
   private realtimeStatus: RealtimeConnectionStatus = 'closed';
   private readonly restRequests = new Map<string, PendingRestRequest>();
@@ -248,6 +251,7 @@ export class MessageOutbox {
       if (!this.isCurrentLifecycle(lifecycleGeneration) || this.ownerId !== ownerId) {
         throw new Error('Cannot enqueue a message after the active user changed');
       }
+      this.pendingConversationRemovals.delete(conversationId);
 
       const now = this.now();
       const outgoingMessage: OutgoingMessage = {
@@ -292,48 +296,95 @@ export class MessageOutbox {
     this.requestDrain();
   }
 
-  async removeConversation(conversationId: string): Promise<void> {
+  async removeConversation(conversationId: string, ownerId: string | null = null): Promise<void> {
+    await this.runMutation(async () => {
+      const removalOwnerId = ownerId ?? this.ownerId;
+      this.pendingConversationRemovals.set(conversationId, removalOwnerId);
+
+      if (this.ownerId !== null && (removalOwnerId === null || removalOwnerId === this.ownerId)) {
+        this.discardConversationMessages(conversationId);
+      }
+    });
+
+    await this.persistConversationRemovals().catch(() => undefined);
+  }
+
+  private discardConversationMessages(conversationId: string): void {
+    const removedMessages = this.messages.filter(
+      message => message.conversationId === conversationId,
+    );
+    if (removedMessages.length === 0) {
+      return;
+    }
+
+    removedMessages.forEach(({clientMessageId}) => {
+      const request = this.restRequests.get(clientMessageId);
+      if (request) {
+        clearTimeout(request.timer);
+        request.controller.abort();
+        this.restRequests.delete(clientMessageId);
+      }
+      this.clearWebsocketSendTracking(clientMessageId);
+      this.clearConfirmationCleanupTimer(clientMessageId);
+      this.confirmationCleanups.delete(clientMessageId);
+    });
+    this.messages = this.messages.filter(message => message.conversationId !== conversationId);
+    this.emit();
+  }
+
+  private pendingConversationRemovalIds(ownerId: string): string[] {
+    return [...this.pendingConversationRemovals]
+      .filter(([, removalOwnerId]) => removalOwnerId === null || removalOwnerId === ownerId)
+      .map(([conversationId]) => conversationId);
+  }
+
+  private async persistConversationRemovals(): Promise<void> {
     const lifecycleGeneration = this.lifecycleGeneration;
 
-    await this.runMutation(async () => {
-      if (!this.isCurrentLifecycle(lifecycleGeneration) || this.ownerId === null) {
-        return;
-      }
-
-      const removedMessages = this.messages.filter(
-        message => message.conversationId === conversationId,
-      );
-      if (removedMessages.length === 0) {
-        return;
-      }
-
-      removedMessages.forEach(({clientMessageId}) => {
-        const request = this.restRequests.get(clientMessageId);
-        if (request) {
-          clearTimeout(request.timer);
-          request.controller.abort();
-          this.restRequests.delete(clientMessageId);
+    try {
+      await this.runMutation(async () => {
+        const ownerId = this.ownerId;
+        if (!this.isCurrentLifecycle(lifecycleGeneration) || ownerId === null) {
+          return;
         }
-        this.clearWebsocketSendTracking(clientMessageId);
-        this.clearConfirmationCleanupTimer(clientMessageId);
-        this.confirmationCleanups.delete(clientMessageId);
-      });
 
-      const previousMessages = this.messages;
-      const nextMessages = this.messages.filter(
-        message => message.conversationId !== conversationId,
-      );
-      this.messages = nextMessages;
-      try {
+        const conversationIds = this.pendingConversationRemovalIds(ownerId);
+        if (conversationIds.length === 0) {
+          return;
+        }
+
         await this.persist();
-      } catch (error) {
-        if (this.messages === nextMessages) {
-          this.messages = previousMessages;
-        }
-        throw error;
+        conversationIds.forEach(conversationId =>
+          this.pendingConversationRemovals.delete(conversationId),
+        );
+      });
+      this.conversationRemovalAttemptCount = 0;
+    } catch (error) {
+      this.scheduleConversationRemovalRetry(lifecycleGeneration);
+      throw error;
+    }
+  }
+
+  private scheduleConversationRemovalRetry(lifecycleGeneration: number): void {
+    if (!this.isCurrentLifecycle(lifecycleGeneration) || this.conversationRemovalTimer !== null) {
+      return;
+    }
+
+    this.conversationRemovalAttemptCount += 1;
+    this.conversationRemovalTimer = setTimeout(() => {
+      this.conversationRemovalTimer = null;
+      if (this.isCurrentLifecycle(lifecycleGeneration)) {
+        void this.persistConversationRemovals().catch(() => undefined);
       }
-      this.emit();
-    });
+    }, this.retryDelayForAttempt(this.conversationRemovalAttemptCount));
+  }
+
+  private clearConversationRemovalTimer(): void {
+    if (this.conversationRemovalTimer !== null) {
+      clearTimeout(this.conversationRemovalTimer);
+      this.conversationRemovalTimer = null;
+    }
+    this.conversationRemovalAttemptCount = 0;
   }
 
   private async drain(): Promise<void> {
@@ -408,7 +459,10 @@ export class MessageOutbox {
       guard,
     );
 
-    if (!this.matchesLifecycleGuard(guard)) {
+    if (
+      !this.matchesLifecycleGuard(guard) ||
+      !this.hasMessage(message.clientMessageId, message.ownerId)
+    ) {
       return;
     }
 
@@ -884,6 +938,7 @@ export class MessageOutbox {
 
   private clearOwnerScopedEphemeralState(): void {
     this.abortRestRequests();
+    this.clearConversationRemovalTimer();
     this.clearRetryTimer();
     this.clearConfirmationCleanupTimers();
     this.clearWebsocketConfirmationTimers();
@@ -922,9 +977,12 @@ export class MessageOutbox {
       return;
     }
 
-    const messages = (await this.storage.load(ownerId)).map(message =>
-      message.status === 'sending' ? {...message, status: 'queued' as const} : message,
-    );
+    const removedConversationIds = new Set(this.pendingConversationRemovalIds(ownerId));
+    const messages = (await this.storage.load(ownerId))
+      .filter(message => !removedConversationIds.has(message.conversationId))
+      .map(message =>
+        message.status === 'sending' ? {...message, status: 'queued' as const} : message,
+      );
 
     if (!this.isCurrentLifecycle(lifecycleGeneration)) {
       return;
@@ -947,6 +1005,9 @@ export class MessageOutbox {
       }
       throw error;
     }
+    removedConversationIds.forEach(conversationId =>
+      this.pendingConversationRemovals.delete(conversationId),
+    );
     this.emit();
   }
 

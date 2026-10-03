@@ -315,6 +315,66 @@ describe('MessageOutbox', () => {
     expect(harness.storage.messages).toEqual(harness.outbox.snapshot());
   });
 
+  it('applies a conversation removal requested before the owner is hydrated', async () => {
+    const harness = createHarness({
+      initialStatus: 'paused',
+      storageMessages: [
+        createOutgoingMessage({status: 'failed'}),
+        createOutgoingMessage({
+          clientMessageId: secondClientMessageId,
+          conversationId: otherConversationId,
+          status: 'failed',
+        }),
+      ],
+    });
+
+    await harness.outbox.start();
+    await harness.outbox.removeConversation(conversationId);
+    await harness.outbox.setOwner(ownerId);
+
+    expect(harness.outbox.snapshot()).toMatchObject([{clientMessageId: secondClientMessageId}]);
+    expect(harness.storage.messages).toEqual(harness.outbox.snapshot());
+    expect(harness.api.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('retries a conversation removal when durable persistence fails', async () => {
+    const harness = createHarness({
+      initialStatus: 'paused',
+      retryDelayMs: 1,
+      storageMessages: [createOutgoingMessage({status: 'failed'})],
+    });
+
+    await harness.outbox.start();
+    await harness.outbox.setOwner(ownerId);
+    harness.storage.save.mockRejectedValueOnce(new Error('storage failed'));
+    await harness.outbox.removeConversation(conversationId, ownerId);
+
+    expect(harness.outbox.snapshot()).toEqual([]);
+    expect(harness.storage.messages).toHaveLength(1);
+    await waitFor(() => expect(harness.storage.messages).toEqual([]));
+  });
+
+  it('does not send a message removed before its sending transition is applied', async () => {
+    const blockedSave = createDeferred<void>();
+    const harness = createHarness({
+      initialStatus: 'paused',
+      storageMessages: [createOutgoingMessage()],
+    });
+
+    await harness.outbox.start();
+    await harness.outbox.setOwner(ownerId);
+    harness.storage.save.mockImplementationOnce(() => blockedSave.promise);
+    void harness.outbox.removeConversation(otherConversationId, ownerId);
+    await flushPromises();
+    void harness.outbox.removeConversation(conversationId, ownerId);
+    harness.emitStatus('closed');
+    blockedSave.resolve();
+
+    await waitFor(() => expect(harness.storage.messages).toEqual([]));
+    await flushPromises();
+    expect(harness.api.sendMessage).not.toHaveBeenCalled();
+  });
+
   it('does not send a queued message removed while the drain is in progress', async () => {
     const firstSend = createDeferred<{message: Message}>();
     const harness = createHarness({
