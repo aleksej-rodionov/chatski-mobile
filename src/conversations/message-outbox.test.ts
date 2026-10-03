@@ -305,7 +305,7 @@ describe('MessageOutbox', () => {
     await flushPromises();
     const signal = harness.api.sendMessage.mock.calls[0]?.[1];
 
-    await harness.outbox.removeConversation(conversationId);
+    await harness.outbox.removeConversation(conversationId, ownerId);
     await flushPromises();
 
     expect(signal?.aborted).toBe(true);
@@ -329,12 +329,25 @@ describe('MessageOutbox', () => {
     });
 
     await harness.outbox.start();
-    await harness.outbox.removeConversation(conversationId);
+    await harness.outbox.removeConversation(conversationId, ownerId);
     await harness.outbox.setOwner(ownerId);
 
     expect(harness.outbox.snapshot()).toMatchObject([{clientMessageId: secondClientMessageId}]);
     expect(harness.storage.messages).toEqual(harness.outbox.snapshot());
     expect(harness.api.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('does not apply a conversation removal to another owner', async () => {
+    const harness = createHarness({
+      initialStatus: 'paused',
+      storageMessages: [createOutgoingMessage({ownerId: 'b2f3c6a1-7d2e-4f55-9c1a-0e8d4b6a2f10'})],
+    });
+
+    await harness.outbox.start();
+    await harness.outbox.removeConversation(conversationId, ownerId);
+    await harness.outbox.setOwner('b2f3c6a1-7d2e-4f55-9c1a-0e8d4b6a2f10');
+
+    expect(harness.outbox.snapshot()).toMatchObject([{clientMessageId, conversationId}]);
   });
 
   it('retries a conversation removal when durable persistence fails', async () => {
@@ -389,7 +402,7 @@ describe('MessageOutbox', () => {
     await harness.outbox.start();
     await harness.outbox.setOwner(ownerId);
     await flushPromises();
-    await harness.outbox.removeConversation(conversationId);
+    await harness.outbox.removeConversation(conversationId, ownerId);
     firstSend.resolve({message: createMessage({conversationId: otherConversationId})});
     await waitFor(() => expect(harness.outbox.snapshot()).toEqual([]));
     await flushPromises();

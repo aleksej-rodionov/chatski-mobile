@@ -138,8 +138,16 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
   });
   const outbox = useConversationOutbox(conversationId, currentUser?.id);
   const leaveConversation = useMutation({
-    mutationFn: () => conversationsApi.leave(conversationId),
-    onSuccess: () => {
+    mutationFn: async () => {
+      const {user} = await queryClient.ensureQueryData({
+        queryKey: ['users', 'me'],
+        queryFn: ({signal}) => usersApi.getCurrent(signal),
+      });
+      await conversationsApi.leave(conversationId);
+
+      return user.id;
+    },
+    onSuccess: ownerId => {
       queryClient.setQueryData<{conversations: Conversation[]}>(conversationsQueryKey, current =>
         current
           ? {
@@ -147,7 +155,7 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
             }
           : current,
       );
-      void outbox.removeConversationMessages();
+      void outbox.removeConversationMessages(ownerId);
       setHasLeftConversation(true);
     },
   });
@@ -209,7 +217,12 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
       : []),
   ]);
   const normalizedDraft = draft.trim();
-  const canSend = normalizedDraft.length > 0 && currentUser !== undefined && !isSendingDraft;
+  const isLeavingConversation = leaveConversation.isPending || hasLeftConversation;
+  const canSend =
+    normalizedDraft.length > 0 &&
+    currentUser !== undefined &&
+    !isSendingDraft &&
+    !isLeavingConversation;
   const isFocused = useIsFocused();
   const isAppActive = useSyncExternalStore(
     onChange => {
@@ -442,7 +455,7 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
           ) : null}
           <MessageComposer
             disabled={!canSend}
-            isBootstrappingUser={profile.isPending}
+            isInputDisabled={profile.isPending || isLeavingConversation}
             onChangeText={value => {
               setDraft(value);
               if (sendError !== null) {
@@ -472,14 +485,14 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
 function MessageComposer({
   disabled,
   error,
-  isBootstrappingUser,
+  isInputDisabled,
   onChangeText,
   onSubmit,
   value,
 }: {
   disabled: boolean;
   error: string | null;
-  isBootstrappingUser: boolean;
+  isInputDisabled: boolean;
   onChangeText(value: string): void;
   onSubmit(): Promise<void> | void;
   value: string;
@@ -489,7 +502,7 @@ function MessageComposer({
       <View style={styles.composerControls}>
         <TextInput
           accessibilityLabel="Message"
-          editable={!isBootstrappingUser}
+          editable={!isInputDisabled}
           multiline
           onChangeText={onChangeText}
           placeholder="Message"

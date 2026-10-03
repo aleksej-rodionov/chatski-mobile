@@ -97,7 +97,7 @@ export class MessageOutbox {
   private messages: OutgoingMessage[] = [];
   private mutationPromise: Promise<void> = Promise.resolve();
   private ownerId: string | null = null;
-  private readonly pendingConversationRemovals = new Map<string, string | null>();
+  private readonly pendingConversationRemovals = new Map<string, string>();
   private queryClient: QueryClient | null = null;
   private realtimeStatus: RealtimeConnectionStatus = 'closed';
   private readonly restRequests = new Map<string, PendingRestRequest>();
@@ -296,12 +296,11 @@ export class MessageOutbox {
     this.requestDrain();
   }
 
-  async removeConversation(conversationId: string, ownerId: string | null = null): Promise<void> {
+  async removeConversation(conversationId: string, ownerId: string): Promise<void> {
     await this.runMutation(async () => {
-      const removalOwnerId = ownerId ?? this.ownerId;
-      this.pendingConversationRemovals.set(conversationId, removalOwnerId);
+      this.pendingConversationRemovals.set(conversationId, ownerId);
 
-      if (this.ownerId !== null && (removalOwnerId === null || removalOwnerId === this.ownerId)) {
+      if (this.ownerId === ownerId) {
         this.discardConversationMessages(conversationId);
       }
     });
@@ -334,7 +333,7 @@ export class MessageOutbox {
 
   private pendingConversationRemovalIds(ownerId: string): string[] {
     return [...this.pendingConversationRemovals]
-      .filter(([, removalOwnerId]) => removalOwnerId === null || removalOwnerId === ownerId)
+      .filter(([, removalOwnerId]) => removalOwnerId === ownerId)
       .map(([conversationId]) => conversationId);
   }
 

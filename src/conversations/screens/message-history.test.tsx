@@ -615,6 +615,41 @@ describe('<MessageHistoryScreen />', () => {
     expect(await screen.findByText('@alice, @bob, @charlie')).toBeOnTheScreen();
   });
 
+  it('disables the composer while leaving a group', async () => {
+    const group = createConversation({type: 'GROUP'});
+    jest.spyOn(conversationsApi, 'get').mockResolvedValue({conversation: group});
+    jest
+      .spyOn(conversationsApi, 'listMessages')
+      .mockResolvedValue({messages: [], nextCursor: null});
+    jest.spyOn(conversationsApi, 'leave').mockReturnValue(new Promise(() => undefined));
+    const sendMessage = jest.fn();
+    jest.mocked(useConversationOutbox).mockReturnValue({
+      messages: [],
+      removeConversationMessages: jest.fn().mockResolvedValue(undefined),
+      retryMessage: jest.fn(),
+      sendMessage,
+    });
+
+    await render(<MessageHistoryScreen conversationId={conversationId} />, {wrapper});
+    await waitFor(() => expect(screen.getByLabelText('Message').props.editable).toBe(true));
+    await fireEvent.changeText(screen.getByLabelText('Message'), 'Still there?');
+    await waitFor(() =>
+      expect(screen.getByRole('button', {name: 'Send'}).props.accessibilityState?.disabled).toBe(
+        false,
+      ),
+    );
+    await fireEvent.press(await screen.findByRole('button', {name: 'Leave group'}));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', {name: 'Send'}).props.accessibilityState?.disabled).toBe(
+        true,
+      );
+      expect(screen.getByLabelText('Message').props.editable).toBe(false);
+    });
+    await fireEvent.press(screen.getByRole('button', {name: 'Send'}));
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
   it('leaves a group, removes it from cache, and returns to conversations', async () => {
     const client = createQueryClient();
     const group = createConversation({type: 'GROUP'});
@@ -646,7 +681,7 @@ describe('<MessageHistoryScreen />', () => {
 
     await waitFor(() => expect(leave).toHaveBeenCalledWith(conversationId));
     await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/'));
-    expect(removeConversationMessages).toHaveBeenCalled();
+    expect(removeConversationMessages).toHaveBeenCalledWith(sender.id);
     expect(
       client.getQueryData<{conversations: Conversation[]}>(conversationsQueryKey)?.conversations,
     ).toEqual([]);
