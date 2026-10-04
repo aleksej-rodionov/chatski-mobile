@@ -149,7 +149,8 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
 
       return user.id;
     },
-    onSuccess: ownerId => {
+    onSuccess: async ownerId => {
+      await queryClient.cancelQueries({exact: true, queryKey: conversationsQueryKey});
       queryClient.setQueryData<{conversations: Conversation[]}>(conversationsQueryKey, current =>
         current
           ? {

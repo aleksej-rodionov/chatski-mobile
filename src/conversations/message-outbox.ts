@@ -98,6 +98,7 @@ export class MessageOutbox {
   private mutationPromise: Promise<void> = Promise.resolve();
   private ownerId: string | null = null;
   private readonly pendingConversationRemovals = new Map<string, Set<string>>();
+  private readonly inFlightStorageWrites = new Map<string, number>();
   private queryClient: QueryClient | null = null;
   private realtimeStatus: RealtimeConnectionStatus = 'closed';
   private readonly restRequests = new Map<string, PendingRestRequest>();
@@ -372,12 +373,14 @@ export class MessageOutbox {
                 message => !conversationIds.has(message.conversationId),
               );
               if (remainingMessages.length !== messages.length) {
-                await this.storage.save(ownerId, remainingMessages);
+                await this.saveMessages(ownerId, remainingMessages);
               }
             }
-            conversationIds.forEach(conversationId =>
-              this.deletePendingConversationRemoval(ownerId, conversationId),
-            );
+            if (!this.inFlightStorageWrites.has(ownerId)) {
+              conversationIds.forEach(conversationId =>
+                this.deletePendingConversationRemoval(ownerId, conversationId),
+              );
+            }
           } catch (error) {
             if (!hasFailure) {
               hasFailure = true;
@@ -1000,7 +1003,30 @@ export class MessageOutbox {
       return;
     }
 
-    await this.storage.save(this.ownerId, this.messages);
+    await this.saveMessages(this.ownerId, this.messages);
+  }
+
+  private saveMessages(ownerId: string, messages: OutgoingMessage[]): Promise<void> {
+    const lifecycleGeneration = this.lifecycleGeneration;
+    this.inFlightStorageWrites.set(ownerId, (this.inFlightStorageWrites.get(ownerId) ?? 0) + 1);
+    const release = () => {
+      const remainingWrites = (this.inFlightStorageWrites.get(ownerId) ?? 1) - 1;
+      if (remainingWrites === 0) {
+        this.inFlightStorageWrites.delete(ownerId);
+      } else {
+        this.inFlightStorageWrites.set(ownerId, remainingWrites);
+      }
+      if (
+        this.lifecycleGeneration !== lifecycleGeneration &&
+        this.pendingConversationRemovals.has(ownerId)
+      ) {
+        void this.persistConversationRemovals().catch(() => undefined);
+      }
+    };
+    const write = this.storage.save(ownerId, messages);
+    void write.then(release, release);
+
+    return write;
   }
 
   private async hydrateOwner(ownerId: string, lifecycleGeneration: number): Promise<void> {
@@ -1036,9 +1062,11 @@ export class MessageOutbox {
       }
       throw error;
     }
-    removedConversationIds.forEach(conversationId =>
-      this.deletePendingConversationRemoval(ownerId, conversationId),
-    );
+    if (!this.inFlightStorageWrites.has(ownerId)) {
+      removedConversationIds.forEach(conversationId =>
+        this.deletePendingConversationRemoval(ownerId, conversationId),
+      );
+    }
     this.emit();
   }
 

@@ -689,6 +689,42 @@ describe('<MessageHistoryScreen />', () => {
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
+  it('drops an in-flight conversation list fetch when leaving a group', async () => {
+    const client = createQueryClient();
+    const group = createConversation({type: 'GROUP'});
+    let resolveList!: (value: {conversations: Conversation[]}) => void;
+    client.setQueryData(conversationsQueryKey, {conversations: [group]});
+    jest.spyOn(conversationsApi, 'get').mockResolvedValue({conversation: group});
+    jest
+      .spyOn(conversationsApi, 'listMessages')
+      .mockResolvedValue({messages: [], nextCursor: null});
+    jest.spyOn(conversationsApi, 'leave').mockResolvedValue(undefined);
+
+    await render(<MessageHistoryScreen conversationId={conversationId} />, {
+      wrapper: ({children}: PropsWithChildren) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+    void client
+      .fetchQuery({
+        queryKey: conversationsQueryKey,
+        queryFn: () =>
+          new Promise<{conversations: Conversation[]}>(resolve => {
+            resolveList = resolve;
+          }),
+      })
+      .catch(() => undefined);
+    await fireEvent.press(await screen.findByRole('button', {name: 'Leave group'}));
+    await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/'));
+    resolveList({conversations: [group]});
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(
+      client.getQueryData<{conversations: Conversation[]}>(conversationsQueryKey)?.conversations,
+    ).toEqual([]);
+    client.clear();
+  });
+
   it('leaves a group, removes it from cache, and returns to conversations', async () => {
     const client = createQueryClient();
     const group = createConversation({type: 'GROUP'});

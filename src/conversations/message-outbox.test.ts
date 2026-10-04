@@ -399,6 +399,52 @@ describe('MessageOutbox', () => {
     expect(storedMessages.get(ownerId)).toEqual([]);
   });
 
+  it('rewrites removals when a stale storage write lands after a restart', async () => {
+    const staleSave = createDeferred<void>();
+    const storedMessages = new Map<string, OutgoingMessage[]>([
+      [
+        ownerId,
+        [
+          createOutgoingMessage({status: 'failed'}),
+          createOutgoingMessage({
+            clientMessageId: secondClientMessageId,
+            conversationId: otherConversationId,
+            status: 'failed',
+          }),
+        ],
+      ],
+    ]);
+    const harness = createHarness({initialStatus: 'paused'});
+    const saveStored = async (savedOwnerId: string, messages: OutgoingMessage[]) => {
+      storedMessages.set(savedOwnerId, messages);
+    };
+    harness.storage.load.mockImplementation(
+      async loadedOwnerId => storedMessages.get(loadedOwnerId) ?? [],
+    );
+    harness.storage.save.mockImplementation(saveStored);
+
+    await harness.outbox.start();
+    await harness.outbox.setOwner(ownerId);
+    harness.storage.save.mockImplementationOnce(async (savedOwnerId, messages) => {
+      await staleSave.promise;
+      storedMessages.set(savedOwnerId, messages);
+    });
+    const staleRemoval = harness.outbox.removeConversation(conversationId, ownerId);
+    await flushPromises();
+    harness.outbox.stop();
+    await harness.outbox.start();
+    await harness.outbox.setOwner(ownerId);
+    await harness.outbox.removeConversation(otherConversationId, ownerId);
+    expect(storedMessages.get(ownerId)).toEqual([]);
+
+    staleSave.resolve();
+    await staleRemoval;
+    await waitFor(() => expect(storedMessages.get(ownerId)).toEqual([]));
+    await flushPromises();
+    expect(storedMessages.get(ownerId)).toEqual([]);
+    expect(harness.outbox.snapshot()).toEqual([]);
+  });
+
   it('keeps a removal pending for its owner when another owner enqueues', async () => {
     const otherOwnerId = 'b2f3c6a1-7d2e-4f55-9c1a-0e8d4b6a2f10';
     const storedMessages = new Map<string, OutgoingMessage[]>([
