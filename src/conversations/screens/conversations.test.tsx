@@ -255,6 +255,58 @@ describe('<ConversationsScreen />', () => {
     expect(screen.getByLabelText('Find a person')).toHaveDisplayValue('');
   });
 
+  it('finishes group creation while the list refetch is still pending', async () => {
+    const groupConversation: Conversation = {...conversation, type: 'GROUP'};
+    mockInitialData();
+    const list = jest
+      .spyOn(conversationsApi, 'list')
+      .mockImplementation(() => new Promise(() => {}));
+    jest.spyOn(usersApi, 'search').mockResolvedValue({users: [alice]});
+    jest
+      .spyOn(conversationsApi, 'createGroup')
+      .mockResolvedValue({conversation: groupConversation});
+    await render(<ConversationsScreen />, {wrapper});
+
+    await fireEvent.changeText(screen.getByLabelText('Find a person'), 'alice');
+    await fireEvent.press(await screen.findByRole('button', {name: '@alice Add to group'}));
+    await fireEvent.press(screen.getByRole('button', {name: 'Create group'}));
+
+    expect(await screen.findByText('Group conversation')).toBeOnTheScreen();
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    expect(screen.getByLabelText('Find a person')).toHaveDisplayValue('');
+    expect(screen.queryByText('Group participants')).not.toBeOnTheScreen();
+    await fireEvent.changeText(screen.getByLabelText('Find a person'), 'alice');
+    expect(await screen.findByRole('button', {name: '@alice Add to group'})).toBeEnabled();
+  });
+
+  it('preserves a newer search after group creation succeeds', async () => {
+    const groupConversation: Conversation = {...conversation, type: 'GROUP'};
+    mockInitialData([], [groupConversation]);
+    jest.spyOn(usersApi, 'search').mockResolvedValue({users: [alice]});
+    let resolveCreation: ((value: {conversation: Conversation}) => void) | undefined;
+    jest.spyOn(conversationsApi, 'createGroup').mockImplementation(
+      () =>
+        new Promise(resolve => {
+          resolveCreation = resolve;
+        }),
+    );
+    await render(<ConversationsScreen />, {wrapper});
+
+    await fireEvent.changeText(screen.getByLabelText('Find a person'), 'alice');
+    await fireEvent.press(await screen.findByRole('button', {name: '@alice Add to group'}));
+    await fireEvent.press(screen.getByRole('button', {name: 'Create group'}));
+    await fireEvent.changeText(screen.getByLabelText('Find a person'), 'bob');
+
+    await act(async () => {
+      resolveCreation?.({conversation: groupConversation});
+    });
+
+    expect(await screen.findByText('Group conversation')).toBeOnTheScreen();
+    await waitFor(() => expect(screen.queryByText('Group participants')).not.toBeOnTheScreen());
+    expect(screen.getByLabelText('Find a person')).toHaveDisplayValue('bob');
+    expect(screen.getByRole('button', {name: '@alice Add to group'})).toBeEnabled();
+  });
+
   it('removes a selected group participant without searching again', async () => {
     mockInitialData();
     jest.spyOn(usersApi, 'search').mockResolvedValue({users: [alice]});

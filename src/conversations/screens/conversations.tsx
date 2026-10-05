@@ -60,8 +60,9 @@ export function ConversationsScreen() {
     },
   });
   const createGroup = useMutation({
-    mutationFn: () => conversationsApi.createGroup(selectedUsers.map(user => user.id)),
-    onSuccess: async ({conversation}) => {
+    mutationFn: ({participantIds}: {participantIds: string[]; search: string}) =>
+      conversationsApi.createGroup(participantIds),
+    onSuccess: async ({conversation}, {search: submittedSearch}) => {
       await queryClient.cancelQueries({queryKey: conversationsQueryKey});
       queryClient.setQueryData<{conversations: Conversation[]}>(conversationsQueryKey, current => ({
         conversations: [
@@ -69,9 +70,9 @@ export function ConversationsScreen() {
           ...(current?.conversations.filter(item => item.id !== conversation.id) ?? []),
         ],
       }));
-      await queryClient.invalidateQueries({queryKey: conversationsQueryKey});
+      void queryClient.invalidateQueries({queryKey: conversationsQueryKey});
       setSelectedUsers([]);
-      setSearch('');
+      setSearch(currentSearch => (currentSearch === submittedSearch ? '' : currentSearch));
     },
   });
   const currentUserId = profile.data?.user.id;
@@ -205,7 +206,9 @@ export function ConversationsScreen() {
                 <Pressable
                   accessibilityRole="button"
                   disabled={createGroup.isPending || createDirect.isPending}
-                  onPress={() => createGroup.mutate()}
+                  onPress={() =>
+                    createGroup.mutate({participantIds: selectedUsers.map(user => user.id), search})
+                  }
                   style={({pressed}) => [
                     styles.createGroupButton,
                     (createGroup.isPending || createDirect.isPending) && styles.disabledButton,
