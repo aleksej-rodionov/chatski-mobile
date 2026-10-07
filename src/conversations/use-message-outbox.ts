@@ -42,6 +42,16 @@ export function useConversationOutbox(conversationId: string, ownerId: string | 
     (removalOwnerId: string) => messageOutbox.removeConversation(conversationId, removalOwnerId),
     [conversationId],
   );
+  const suspendConversationMessages = useCallback(
+    () => messageOutbox.suspendConversation(conversationId),
+    [conversationId],
+  );
 
-  return {messages: conversationMessages, removeConversationMessages, retryMessage, sendMessage};
+  return {
+    messages: conversationMessages,
+    removeConversationMessages,
+    retryMessage,
+    sendMessage,
+    suspendConversationMessages,
+  };
 }

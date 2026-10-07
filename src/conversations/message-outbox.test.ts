@@ -270,6 +270,82 @@ describe('MessageOutbox', () => {
     );
   });
 
+  it('skips a suspended conversation during drains and resumes its queued messages', async () => {
+    const harness = createHarness({
+      initialStatus: 'paused',
+      storageMessages: [
+        createOutgoingMessage(),
+        createOutgoingMessage({
+          conversationId: otherConversationId,
+          clientMessageId: secondClientMessageId,
+        }),
+      ],
+    });
+    await harness.outbox.start();
+    await harness.outbox.setOwner(ownerId);
+    const resume = harness.outbox.suspendConversation(conversationId);
+    harness.emitStatus('open');
+    await flushPromises();
+    expect(harness.realtime.sendJson).toHaveBeenCalledTimes(1);
+    expect(harness.realtime.sendJson).toHaveBeenCalledWith(
+      expect.objectContaining({conversationId: otherConversationId}),
+    );
+
+    resume();
+    await waitFor(() => expect(harness.realtime.sendJson).toHaveBeenCalledTimes(2));
+    expect(harness.realtime.sendJson).toHaveBeenLastCalledWith(
+      expect.objectContaining({conversationId}),
+    );
+    harness.outbox.stop();
+  });
+
+  it('aborts an active send and blocks retries until the conversation resumes', async () => {
+    jest.useFakeTimers();
+    const harness = createHarness({storageMessages: [createOutgoingMessage()], retryDelayMs: 100});
+    try {
+      harness.api.sendMessage.mockImplementationOnce((_message, signal) =>
+        pendingUntilAborted(signal),
+      );
+      await harness.outbox.start();
+      await harness.outbox.setOwner(ownerId);
+      await flushPromises();
+      expect(harness.api.sendMessage).toHaveBeenCalledTimes(1);
+      const resume = harness.outbox.suspendConversation(conversationId);
+      expect(harness.api.sendMessage.mock.calls[0]?.[1]?.aborted).toBe(true);
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(harness.api.sendMessage).toHaveBeenCalledTimes(1);
+      expect(harness.outbox.snapshot()[0]?.status).toBe('queued');
+
+      resume();
+      await flushPromises();
+      expect(harness.api.sendMessage).toHaveBeenCalledTimes(2);
+    } finally {
+      harness.outbox.stop();
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not send when suspended during the sending storage write', async () => {
+    const harness = createHarness({
+      initialStatus: 'paused',
+      storageMessages: [createOutgoingMessage()],
+    });
+    await harness.outbox.start();
+    await harness.outbox.setOwner(ownerId);
+    const write = createDeferred<void>();
+    harness.storage.save.mockImplementationOnce(() => write.promise);
+    harness.emitStatus('closed');
+    await flushPromises();
+    const resume = harness.outbox.suspendConversation(conversationId);
+    write.resolve();
+    await flushPromises();
+    expect(harness.api.sendMessage).not.toHaveBeenCalled();
+    expect(harness.outbox.snapshot()[0]?.status).toBe('queued');
+    resume();
+    await waitFor(() => expect(harness.api.sendMessage).toHaveBeenCalledTimes(1));
+    harness.outbox.stop();
+  });
+
   it('marks non-retryable REST errors as failed without dropping the queued message', async () => {
     const harness = createHarness({initialStatus: 'closed'});
     harness.api.sendMessage.mockRejectedValueOnce(new Error('validation failed'));

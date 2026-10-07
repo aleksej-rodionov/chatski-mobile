@@ -141,15 +141,21 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
   const outbox = useConversationOutbox(conversationId, currentUser?.id);
   const leaveConversation = useMutation({
     mutationFn: async () => {
-      const {user} = await queryClient.ensureQueryData({
-        queryKey: ['users', 'me'],
-        queryFn: ({signal}) => usersApi.getCurrent(signal),
-      });
-      await conversationsApi.leave(conversationId);
+      const resume = outbox.suspendConversationMessages();
+      try {
+        const {user} = await queryClient.ensureQueryData({
+          queryKey: ['users', 'me'],
+          queryFn: ({signal}) => usersApi.getCurrent(signal),
+        });
+        await conversationsApi.leave(conversationId);
 
-      return user.id;
+        return {ownerId: user.id, resume};
+      } catch (error) {
+        resume();
+        throw error;
+      }
     },
-    onSuccess: async ownerId => {
+    onSuccess: async ({ownerId, resume}) => {
       await queryClient.cancelQueries({exact: true, queryKey: conversationsQueryKey});
       queryClient.setQueryData<{conversations: Conversation[]}>(conversationsQueryKey, current =>
         current
@@ -158,7 +164,7 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
             }
           : current,
       );
-      void outbox.removeConversationMessages(ownerId);
+      void outbox.removeConversationMessages(ownerId).finally(resume);
       setHasLeftConversation(true);
     },
   });

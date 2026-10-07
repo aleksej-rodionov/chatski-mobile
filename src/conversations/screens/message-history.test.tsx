@@ -110,6 +110,7 @@ describe('<MessageHistoryScreen />', () => {
     jest.spyOn(conversationsApi, 'get').mockResolvedValue({conversation: createConversation()});
     jest.mocked(useConversationOutbox).mockReturnValue({
       messages: [],
+      suspendConversationMessages: jest.fn(() => jest.fn()),
       removeConversationMessages: jest.fn().mockResolvedValue(undefined),
       retryMessage: jest.fn(),
       sendMessage: jest.fn(),
@@ -401,6 +402,7 @@ describe('<MessageHistoryScreen />', () => {
     const sendMessage = jest.fn().mockResolvedValue(createOutgoingMessage());
     jest.mocked(useConversationOutbox).mockReturnValue({
       messages: [],
+      suspendConversationMessages: jest.fn(() => jest.fn()),
       removeConversationMessages: jest.fn().mockResolvedValue(undefined),
       retryMessage: jest.fn(),
       sendMessage,
@@ -433,6 +435,7 @@ describe('<MessageHistoryScreen />', () => {
     });
     jest.mocked(useConversationOutbox).mockReturnValue({
       messages: [],
+      suspendConversationMessages: jest.fn(() => jest.fn()),
       removeConversationMessages: jest.fn().mockResolvedValue(undefined),
       retryMessage: jest.fn(),
       sendMessage,
@@ -465,6 +468,7 @@ describe('<MessageHistoryScreen />', () => {
     });
     jest.mocked(useConversationOutbox).mockReturnValue({
       messages: [],
+      suspendConversationMessages: jest.fn(() => jest.fn()),
       removeConversationMessages: jest.fn().mockResolvedValue(undefined),
       retryMessage: jest.fn(),
       sendMessage,
@@ -502,6 +506,7 @@ describe('<MessageHistoryScreen />', () => {
     });
     jest.mocked(useConversationOutbox).mockReturnValue({
       messages: [],
+      suspendConversationMessages: jest.fn(() => jest.fn()),
       removeConversationMessages: jest.fn().mockResolvedValue(undefined),
       retryMessage: jest.fn(),
       sendMessage,
@@ -530,6 +535,7 @@ describe('<MessageHistoryScreen />', () => {
     });
     jest.mocked(useConversationOutbox).mockReturnValue({
       messages: [],
+      suspendConversationMessages: jest.fn(() => jest.fn()),
       removeConversationMessages: jest.fn().mockResolvedValue(undefined),
       retryMessage: jest.fn(),
       sendMessage: jest.fn().mockRejectedValue(new Error('storage failed')),
@@ -571,6 +577,7 @@ describe('<MessageHistoryScreen />', () => {
           updatedAt: new Date('2026-01-01T00:00:00.000Z'),
         },
       ],
+      suspendConversationMessages: jest.fn(() => jest.fn()),
       removeConversationMessages: jest.fn().mockResolvedValue(undefined),
       retryMessage,
       sendMessage: jest.fn(),
@@ -663,6 +670,7 @@ describe('<MessageHistoryScreen />', () => {
           updatedAt: new Date('2026-01-01T00:00:00.000Z'),
         },
       ],
+      suspendConversationMessages: jest.fn(() => jest.fn()),
       removeConversationMessages: jest.fn().mockResolvedValue(undefined),
       retryMessage: jest.fn(),
       sendMessage,
@@ -687,6 +695,43 @@ describe('<MessageHistoryScreen />', () => {
     expect(screen.queryByRole('button', {name: 'Retry'})).not.toBeOnTheScreen();
     await fireEvent.press(screen.getByRole('button', {name: 'Send'}));
     expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('suspends automatic sends before leaving and resumes them if leaving fails', async () => {
+    jest
+      .spyOn(conversationsApi, 'get')
+      .mockResolvedValue({conversation: createConversation({type: 'GROUP'})});
+    jest
+      .spyOn(conversationsApi, 'listMessages')
+      .mockResolvedValue({messages: [], nextCursor: null});
+    const resume = jest.fn();
+    const suspend = jest.fn(() => resume);
+    const remove = jest.fn();
+    jest.mocked(useConversationOutbox).mockReturnValue({
+      messages: [],
+      removeConversationMessages: remove,
+      retryMessage: jest.fn(),
+      sendMessage: jest.fn(),
+      suspendConversationMessages: suspend,
+    });
+    let rejectLeave!: (error: Error) => void;
+    const leave = jest.spyOn(conversationsApi, 'leave').mockImplementation(() => {
+      expect(suspend).toHaveBeenCalledTimes(1);
+      return new Promise((_, reject) => {
+        rejectLeave = reject;
+      });
+    });
+    await render(<MessageHistoryScreen conversationId={conversationId} />, {wrapper});
+    await fireEvent.press(await screen.findByRole('button', {name: 'Leave group'}));
+    await waitFor(() => expect(leave).toHaveBeenCalled());
+    expect(resume).not.toHaveBeenCalled();
+    await act(async () => {
+      rejectLeave(new Error('network'));
+    });
+    expect(await screen.findByText('Could not leave the conversation.')).toBeOnTheScreen();
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(remove).not.toHaveBeenCalled();
+    expect(mockReplace).not.toHaveBeenCalled();
   });
 
   it('drops an in-flight conversation list fetch when leaving a group', async () => {
@@ -739,9 +784,17 @@ describe('<MessageHistoryScreen />', () => {
       .spyOn(conversationsApi, 'listMessages')
       .mockResolvedValue({messages: [], nextCursor: null});
     const leave = jest.spyOn(conversationsApi, 'leave').mockResolvedValue(undefined);
-    const removeConversationMessages = jest.fn().mockResolvedValue(undefined);
+    let finishRemoval!: () => void;
+    const removeConversationMessages = jest.fn(
+      () =>
+        new Promise<void>(resolve => {
+          finishRemoval = resolve;
+        }),
+    );
+    const resume = jest.fn();
     jest.mocked(useConversationOutbox).mockReturnValue({
       messages: [],
+      suspendConversationMessages: jest.fn(() => resume),
       removeConversationMessages,
       retryMessage: jest.fn(),
       sendMessage: jest.fn(),
@@ -757,6 +810,11 @@ describe('<MessageHistoryScreen />', () => {
     await waitFor(() => expect(leave).toHaveBeenCalledWith(conversationId));
     await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/'));
     expect(removeConversationMessages).toHaveBeenCalledWith(sender.id);
+    expect(resume).not.toHaveBeenCalled();
+    await act(async () => {
+      finishRemoval();
+    });
+    expect(resume).toHaveBeenCalledTimes(1);
     expect(
       client.getQueryData<{conversations: Conversation[]}>(conversationsQueryKey)?.conversations,
     ).toEqual([]);

@@ -104,6 +104,7 @@ export class MessageOutbox {
   private readonly restRequests = new Map<string, PendingRestRequest>();
   private retryTimer: TimerHandle | null = null;
   private started = false;
+  private readonly conversationSuspensions = new Map<string, Set<symbol>>();
   private readonly websocketConfirmationTimers = new Map<string, TimerHandle>();
   private readonly websocketTimedOutMessageIds = new Set<string>();
 
@@ -301,6 +302,26 @@ export class MessageOutbox {
     this.requestDrain();
   }
 
+  suspendConversation(conversationId: string): () => void {
+    const token = Symbol();
+    const suspensions = this.conversationSuspensions.get(conversationId) ?? new Set<symbol>();
+    suspensions.add(token);
+    this.conversationSuspensions.set(conversationId, suspensions);
+    for (const message of this.messages) {
+      if (message.conversationId === conversationId) {
+        this.restRequests.get(message.clientMessageId)?.controller.abort();
+      }
+    }
+
+    return () => {
+      if (!suspensions.delete(token)) return;
+      if (suspensions.size === 0) {
+        this.conversationSuspensions.delete(conversationId);
+        this.requestDrain();
+      }
+    };
+  }
+
   async removeConversation(conversationId: string, ownerId: string): Promise<void> {
     await this.runMutation(async () => {
       const conversationIds = this.pendingConversationRemovals.get(ownerId) ?? new Set<string>();
@@ -466,7 +487,11 @@ export class MessageOutbox {
         return;
       }
 
-      if (message.status !== 'queued' || message.ownerId !== ownerId) {
+      if (
+        message.status !== 'queued' ||
+        message.ownerId !== ownerId ||
+        this.conversationSuspensions.has(message.conversationId)
+      ) {
         continue;
       }
 
@@ -479,7 +504,8 @@ export class MessageOutbox {
 
     if (
       !this.matchesLifecycleGuard(guard) ||
-      !this.hasMessage(message.clientMessageId, message.ownerId)
+      !this.hasMessage(message.clientMessageId, message.ownerId) ||
+      this.conversationSuspensions.has(message.conversationId)
     ) {
       return;
     }
@@ -498,6 +524,17 @@ export class MessageOutbox {
       !this.matchesLifecycleGuard(guard) ||
       !this.hasMessage(message.clientMessageId, message.ownerId)
     ) {
+      return;
+    }
+
+    // Suspension can begin while persisting the sending transition.
+    if (this.conversationSuspensions.has(message.conversationId)) {
+      try {
+        await this.updateMessage(message.clientMessageId, {status: 'queued'}, guard);
+      } catch {
+        await this.updateMessageInMemory(message.clientMessageId, {status: 'queued'}, guard);
+      }
+      this.requestDrain();
       return;
     }
 
