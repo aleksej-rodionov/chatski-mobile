@@ -403,6 +403,10 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
                       <Pressable
                         accessibilityLabel={`Add @${user.username}`}
                         accessibilityRole="button"
+                        accessibilityState={{
+                          busy: addParticipant.isPending,
+                          disabled: addParticipant.isPending || leaveConversation.isPending,
+                        }}
                         disabled={addParticipant.isPending || leaveConversation.isPending}
                         onPress={() =>
                           addParticipant.mutate({
@@ -433,6 +437,10 @@ export function MessageHistoryScreen({conversationId}: {conversationId: string})
                   ) : null}
                   <Pressable
                     accessibilityRole="button"
+                    accessibilityState={{
+                      busy: leaveConversation.isPending,
+                      disabled: leaveConversation.isPending || addParticipant.isPending,
+                    }}
                     disabled={leaveConversation.isPending || addParticipant.isPending}
                     onPress={() => leaveConversation.mutate()}
                     style={({pressed}) => [
@@ -525,6 +533,7 @@ function MessageComposer({
         />
         <Pressable
           accessibilityRole="button"
+          accessibilityState={{disabled}}
           disabled={disabled}
           onPress={onSubmit}
           style={({pressed}) => [
@@ -557,6 +566,7 @@ function LoadOlderMessagesButton({
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityState={{busy: isLoading, disabled}}
       disabled={disabled}
       onPress={onPress}
       style={({pressed}) => [styles.loadMore, pressed && styles.pressed]}
