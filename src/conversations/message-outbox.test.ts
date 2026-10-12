@@ -235,6 +235,29 @@ describe('MessageOutbox', () => {
     expect(harness.outbox.snapshot()).toEqual([]);
   });
 
+  it('blocks WebSocket-error REST fallback while a conversation is suspended', async () => {
+    const harness = createHarness({initialStatus: 'open'});
+
+    await harness.outbox.start();
+    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId});
+    await flushPromises();
+    const resume = harness.outbox.suspendConversation(conversationId);
+
+    await harness.emitEvent({
+      error: {code: 'INTERNAL_SERVER_ERROR', message: 'An unexpected error occurred'},
+      requestId: clientMessageId,
+      type: 'error',
+    });
+    await flushPromises();
+
+    expect(harness.api.sendMessage).not.toHaveBeenCalled();
+    expect(harness.outbox.snapshot()).toMatchObject([{status: 'queued'}]);
+
+    resume();
+    await waitFor(() => expect(harness.realtime.sendJson).toHaveBeenCalledTimes(2));
+    harness.outbox.stop();
+  });
+
   it('rolls back an enqueue when durable persistence fails', async () => {
     const harness = createHarness({initialStatus: 'open'});
 
@@ -395,6 +418,24 @@ describe('MessageOutbox', () => {
 
     load.resolve([createOutgoingMessage()]);
     await setOwnerPromise;
+    await flushPromises();
+
+    expect(harness.realtime.sendJson).not.toHaveBeenCalled();
+
+    resume();
+    await waitFor(() => expect(harness.realtime.sendJson).toHaveBeenCalledTimes(1));
+    harness.outbox.stop();
+  });
+
+  it('preserves a leave suspension created before owner assignment', async () => {
+    const harness = createHarness({
+      initialStatus: 'open',
+      storageMessages: [createOutgoingMessage()],
+    });
+
+    await harness.outbox.start();
+    const resume = harness.outbox.suspendConversation(conversationId);
+    await harness.outbox.setOwner(ownerId);
     await flushPromises();
 
     expect(harness.realtime.sendJson).not.toHaveBeenCalled();

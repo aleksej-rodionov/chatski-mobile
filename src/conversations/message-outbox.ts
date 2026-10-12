@@ -58,6 +58,7 @@ type PendingConfirmationCleanup = {
   message: Message;
   ownerId: string;
 };
+type ConversationSuspension = {ownerId: string | null; token: symbol};
 
 function defaultClientMessageId() {
   const randomUUID = globalThis.crypto?.randomUUID;
@@ -104,7 +105,7 @@ export class MessageOutbox {
   private readonly restRequests = new Map<string, PendingRestRequest>();
   private retryTimer: TimerHandle | null = null;
   private started = false;
-  private readonly conversationSuspensions = new Map<string, Set<symbol>>();
+  private readonly conversationSuspensions = new Map<string, Set<ConversationSuspension>>();
   private readonly websocketConfirmationTimers = new Map<string, TimerHandle>();
   private readonly websocketTimedOutMessageIds = new Set<string>();
 
@@ -205,7 +206,6 @@ export class MessageOutbox {
 
   async setOwner(ownerId: string | null): Promise<void> {
     const lifecycleGeneration = this.lifecycleGeneration;
-    const previousConversationSuspensions = this.snapshotConversationSuspensions();
 
     await this.runMutation(async () => {
       if (!this.isCurrentLifecycle(lifecycleGeneration)) {
@@ -227,7 +227,8 @@ export class MessageOutbox {
       const previousOwnerId = this.ownerId;
       await this.hydrateOwner(ownerId, lifecycleGeneration);
       if (previousOwnerId !== ownerId) {
-        this.clearOwnerScopedEphemeralState(previousConversationSuspensions);
+        this.clearOwnerScopedEphemeralState(previousOwnerId);
+        this.bindOwnerlessConversationSuspensions(ownerId);
       }
     });
 
@@ -304,9 +305,10 @@ export class MessageOutbox {
   }
 
   suspendConversation(conversationId: string): () => void {
-    const token = Symbol();
-    const suspensions = this.conversationSuspensions.get(conversationId) ?? new Set<symbol>();
-    suspensions.add(token);
+    const suspension: ConversationSuspension = {ownerId: this.ownerId, token: Symbol()};
+    const suspensions =
+      this.conversationSuspensions.get(conversationId) ?? new Set<ConversationSuspension>();
+    suspensions.add(suspension);
     this.conversationSuspensions.set(conversationId, suspensions);
     for (const message of this.messages) {
       if (message.conversationId === conversationId) {
@@ -315,7 +317,7 @@ export class MessageOutbox {
     }
 
     return () => {
-      if (!suspensions.delete(token)) return;
+      if (!suspensions.delete(suspension)) return;
       if (
         suspensions.size === 0 &&
         this.conversationSuspensions.get(conversationId) === suspensions
@@ -497,7 +499,7 @@ export class MessageOutbox {
       if (
         message.status !== 'queued' ||
         message.ownerId !== ownerId ||
-        this.conversationSuspensions.has(message.conversationId)
+        this.isConversationSuspended(message.conversationId, message.ownerId)
       ) {
         continue;
       }
@@ -512,7 +514,7 @@ export class MessageOutbox {
     if (
       !this.matchesLifecycleGuard(guard) ||
       !this.hasMessage(message.clientMessageId, message.ownerId) ||
-      this.conversationSuspensions.has(message.conversationId)
+      this.isConversationSuspended(message.conversationId, message.ownerId)
     ) {
       return;
     }
@@ -535,7 +537,7 @@ export class MessageOutbox {
     }
 
     // Suspension can begin while persisting the sending transition.
-    if (this.conversationSuspensions.has(message.conversationId)) {
+    if (this.isConversationSuspended(message.conversationId, message.ownerId)) {
       try {
         await this.updateMessage(message.clientMessageId, {status: 'queued'}, guard);
       } catch {
@@ -637,13 +639,27 @@ export class MessageOutbox {
 
     if (event.type === 'error' && event.requestId !== undefined) {
       const ownerId = this.ownerId;
+
+      if (ownerId === null) {
+        return;
+      }
+
       const message = this.messages.find(
         item => item.clientMessageId === event.requestId && item.ownerId === ownerId,
       );
 
       if (message !== undefined) {
+        const guard = {lifecycleGeneration: this.lifecycleGeneration, ownerId};
         this.clearWebsocketConfirmationTimer(message.clientMessageId);
         this.websocketTimedOutMessageIds.delete(message.clientMessageId);
+        if (this.isConversationSuspended(message.conversationId, message.ownerId)) {
+          try {
+            await this.updateMessage(message.clientMessageId, {status: 'queued'}, guard);
+          } catch {
+            await this.updateMessageInMemory(message.clientMessageId, {status: 'queued'}, guard);
+          }
+          return;
+        }
         await this.sendRest(message);
       }
     }
@@ -1015,46 +1031,61 @@ export class MessageOutbox {
     this.websocketTimedOutMessageIds.delete(clientMessageId);
   }
 
-  private clearOwnerScopedEphemeralState(
-    previousConversationSuspensions?: Map<string, Set<symbol>>,
-  ): void {
+  private clearOwnerScopedEphemeralState(ownerId?: string | null): void {
     this.abortRestRequests();
     this.clearRetryTimer();
     this.clearConfirmationCleanupTimers();
     this.clearWebsocketConfirmationTimers();
     this.confirmationCleanups.clear();
-    this.clearConversationSuspensions(previousConversationSuspensions);
+    this.clearConversationSuspensions(ownerId);
     this.websocketTimedOutMessageIds.clear();
   }
 
-  private snapshotConversationSuspensions(): Map<string, Set<symbol>> {
-    return new Map(
-      [...this.conversationSuspensions].map(([conversationId, tokens]) => [
-        conversationId,
-        new Set(tokens),
-      ]),
-    );
+  private bindOwnerlessConversationSuspensions(ownerId: string): void {
+    this.conversationSuspensions.forEach(suspensions => {
+      suspensions.forEach(suspension => {
+        if (suspension.ownerId === null) {
+          suspension.ownerId = ownerId;
+        }
+      });
+    });
   }
 
-  private clearConversationSuspensions(
-    previousConversationSuspensions?: Map<string, Set<symbol>>,
-  ): void {
-    if (previousConversationSuspensions === undefined) {
+  private clearConversationSuspensions(ownerId?: string | null): void {
+    if (ownerId === undefined) {
       this.conversationSuspensions.clear();
       return;
     }
+    if (ownerId === null) {
+      return;
+    }
 
-    previousConversationSuspensions.forEach((tokens, conversationId) => {
-      const currentTokens = this.conversationSuspensions.get(conversationId);
-      if (currentTokens === undefined) {
-        return;
-      }
-
-      tokens.forEach(token => currentTokens.delete(token));
-      if (currentTokens.size === 0) {
+    this.conversationSuspensions.forEach((suspensions, conversationId) => {
+      suspensions.forEach(suspension => {
+        if (suspension.ownerId === ownerId) {
+          suspensions.delete(suspension);
+        }
+      });
+      if (suspensions.size === 0) {
         this.conversationSuspensions.delete(conversationId);
       }
     });
+  }
+
+  private isConversationSuspended(conversationId: string, ownerId: string): boolean {
+    const suspensions = this.conversationSuspensions.get(conversationId);
+
+    if (suspensions === undefined) {
+      return false;
+    }
+
+    for (const suspension of suspensions) {
+      if (suspension.ownerId === null || suspension.ownerId === ownerId) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   private abortRestRequests(): void {
