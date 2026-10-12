@@ -346,6 +346,43 @@ describe('MessageOutbox', () => {
     harness.outbox.stop();
   });
 
+  it('clears conversation suspensions when the outbox restarts for another owner', async () => {
+    const otherOwnerId = '28d61b1d-4d62-40fa-b10f-7642f8629532';
+    const harness = createHarness({initialStatus: 'paused'});
+    await harness.outbox.start();
+    await harness.outbox.setOwner(ownerId);
+    harness.outbox.suspendConversation(conversationId);
+
+    harness.outbox.stop();
+    await harness.outbox.start();
+    await harness.outbox.setOwner(otherOwnerId);
+    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId: otherOwnerId});
+    harness.emitStatus('open');
+
+    await waitFor(() => expect(harness.realtime.sendJson).toHaveBeenCalledTimes(1));
+    harness.outbox.stop();
+  });
+
+  it('does not let a stale resume closure clear a new owner suspension', async () => {
+    const otherOwnerId = '28d61b1d-4d62-40fa-b10f-7642f8629532';
+    const harness = createHarness({initialStatus: 'paused'});
+    await harness.outbox.start();
+    await harness.outbox.setOwner(ownerId);
+    const staleResume = harness.outbox.suspendConversation(conversationId);
+
+    await harness.outbox.setOwner(otherOwnerId);
+    await harness.outbox.enqueue({content: 'Hello', conversationId, ownerId: otherOwnerId});
+    const resume = harness.outbox.suspendConversation(conversationId);
+    staleResume();
+    harness.emitStatus('open');
+    await flushPromises();
+    expect(harness.realtime.sendJson).not.toHaveBeenCalled();
+
+    resume();
+    await waitFor(() => expect(harness.realtime.sendJson).toHaveBeenCalledTimes(1));
+    harness.outbox.stop();
+  });
+
   it('marks non-retryable REST errors as failed without dropping the queued message', async () => {
     const harness = createHarness({initialStatus: 'closed'});
     harness.api.sendMessage.mockRejectedValueOnce(new Error('validation failed'));

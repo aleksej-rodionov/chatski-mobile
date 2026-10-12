@@ -315,7 +315,10 @@ export class MessageOutbox {
 
     return () => {
       if (!suspensions.delete(token)) return;
-      if (suspensions.size === 0) {
+      if (
+        suspensions.size === 0 &&
+        this.conversationSuspensions.get(conversationId) === suspensions
+      ) {
         this.conversationSuspensions.delete(conversationId);
         this.requestDrain();
       }
@@ -1014,6 +1017,7 @@ export class MessageOutbox {
     this.clearConfirmationCleanupTimers();
     this.clearWebsocketConfirmationTimers();
     this.confirmationCleanups.clear();
+    this.conversationSuspensions.clear();
     this.websocketTimedOutMessageIds.clear();
   }
 
