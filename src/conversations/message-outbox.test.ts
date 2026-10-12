@@ -383,6 +383,27 @@ describe('MessageOutbox', () => {
     harness.outbox.stop();
   });
 
+  it('preserves a leave suspension created during owner hydration', async () => {
+    const load = createDeferred<OutgoingMessage[]>();
+    const harness = createHarness({initialStatus: 'open'});
+    harness.storage.load.mockReturnValueOnce(load.promise);
+
+    await harness.outbox.start();
+    const setOwnerPromise = harness.outbox.setOwner(ownerId);
+    await waitFor(() => expect(harness.storage.load).toHaveBeenCalledWith(ownerId));
+    const resume = harness.outbox.suspendConversation(conversationId);
+
+    load.resolve([createOutgoingMessage()]);
+    await setOwnerPromise;
+    await flushPromises();
+
+    expect(harness.realtime.sendJson).not.toHaveBeenCalled();
+
+    resume();
+    await waitFor(() => expect(harness.realtime.sendJson).toHaveBeenCalledTimes(1));
+    harness.outbox.stop();
+  });
+
   it('marks non-retryable REST errors as failed without dropping the queued message', async () => {
     const harness = createHarness({initialStatus: 'closed'});
     harness.api.sendMessage.mockRejectedValueOnce(new Error('validation failed'));

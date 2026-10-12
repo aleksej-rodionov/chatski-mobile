@@ -224,9 +224,10 @@ export class MessageOutbox {
       }
 
       const previousOwnerId = this.ownerId;
+      const previousConversationSuspensions = this.snapshotConversationSuspensions();
       await this.hydrateOwner(ownerId, lifecycleGeneration);
       if (previousOwnerId !== ownerId) {
-        this.clearOwnerScopedEphemeralState();
+        this.clearOwnerScopedEphemeralState(previousConversationSuspensions);
       }
     });
 
@@ -1014,14 +1015,46 @@ export class MessageOutbox {
     this.websocketTimedOutMessageIds.delete(clientMessageId);
   }
 
-  private clearOwnerScopedEphemeralState(): void {
+  private clearOwnerScopedEphemeralState(
+    previousConversationSuspensions?: Map<string, Set<symbol>>,
+  ): void {
     this.abortRestRequests();
     this.clearRetryTimer();
     this.clearConfirmationCleanupTimers();
     this.clearWebsocketConfirmationTimers();
     this.confirmationCleanups.clear();
-    this.conversationSuspensions.clear();
+    this.clearConversationSuspensions(previousConversationSuspensions);
     this.websocketTimedOutMessageIds.clear();
+  }
+
+  private snapshotConversationSuspensions(): Map<string, Set<symbol>> {
+    return new Map(
+      [...this.conversationSuspensions].map(([conversationId, tokens]) => [
+        conversationId,
+        new Set(tokens),
+      ]),
+    );
+  }
+
+  private clearConversationSuspensions(
+    previousConversationSuspensions?: Map<string, Set<symbol>>,
+  ): void {
+    if (previousConversationSuspensions === undefined) {
+      this.conversationSuspensions.clear();
+      return;
+    }
+
+    previousConversationSuspensions.forEach((tokens, conversationId) => {
+      const currentTokens = this.conversationSuspensions.get(conversationId);
+      if (currentTokens === undefined) {
+        return;
+      }
+
+      tokens.forEach(token => currentTokens.delete(token));
+      if (currentTokens.size === 0) {
+        this.conversationSuspensions.delete(conversationId);
+      }
+    });
   }
 
   private abortRestRequests(): void {
