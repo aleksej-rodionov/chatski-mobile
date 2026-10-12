@@ -558,6 +558,43 @@ describe('MessageOutbox', () => {
     expect(harness.outbox.snapshot()).toEqual([]);
   });
 
+  it('restores newer queued messages after a stale removal write finishes', async () => {
+    const staleSave = createDeferred<void>();
+    const harness = createHarness({
+      initialStatus: 'paused',
+      storageMessages: [createOutgoingMessage({status: 'failed'})],
+    });
+    await harness.outbox.start();
+    await harness.outbox.setOwner(ownerId);
+    harness.storage.save.mockImplementationOnce(async (_savedOwnerId, messages) => {
+      await staleSave.promise;
+      harness.storage.messages = messages;
+    });
+    const staleRemoval = harness.outbox.removeConversation(conversationId, ownerId);
+    await flushPromises();
+
+    harness.outbox.stop();
+    await harness.outbox.start();
+    await harness.outbox.setOwner(ownerId);
+    await harness.outbox.enqueue({
+      content: 'Newer message',
+      conversationId: otherConversationId,
+      ownerId,
+    });
+    expect(harness.storage.messages).toMatchObject([
+      {content: 'Newer message', conversationId: otherConversationId},
+    ]);
+
+    staleSave.resolve();
+    await staleRemoval;
+    await waitFor(() =>
+      expect(harness.storage.messages).toMatchObject([
+        {content: 'Newer message', conversationId: otherConversationId},
+      ]),
+    );
+    harness.outbox.stop();
+  });
+
   it('keeps a removal pending for its owner when another owner enqueues', async () => {
     const otherOwnerId = 'b2f3c6a1-7d2e-4f55-9c1a-0e8d4b6a2f10';
     const storedMessages = new Map<string, OutgoingMessage[]>([

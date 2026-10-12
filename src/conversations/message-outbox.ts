@@ -400,6 +400,9 @@ export class MessageOutbox {
                 await this.saveMessages(ownerId, remainingMessages);
               }
             }
+            if (this.lifecycleGeneration !== lifecycleGeneration) {
+              return;
+            }
             if (!this.inFlightStorageWrites.has(ownerId)) {
               conversationIds.forEach(conversationId =>
                 this.deletePendingConversationRemoval(ownerId, conversationId),
