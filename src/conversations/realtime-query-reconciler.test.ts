@@ -9,7 +9,11 @@ import {waitFor} from '@testing-library/react-native';
 import type {Conversation, Message, MessagesPage} from '@/domain';
 import type {RealtimeConnectionStatus, RealtimeEvent} from '@/realtime';
 
-import {conversationsQueryKey, messageHistoryQueryKey} from './conversation-queries';
+import {
+  conversationQueryKey,
+  conversationsQueryKey,
+  messageHistoryQueryKey,
+} from './conversation-queries';
 import {RealtimeQueryReconciler} from './realtime-query-reconciler';
 
 const conversationId = '9160fc10-55dc-4e55-a6f9-dbd1cf1673d7';
@@ -445,6 +449,9 @@ describe('RealtimeQueryReconciler', () => {
     queryClient.setQueryData(conversationsQueryKey, {
       conversations: [createConversation({type: 'GROUP'})],
     });
+    queryClient.setQueryData(conversationQueryKey(conversationId), {
+      conversation: createConversation({type: 'GROUP'}),
+    });
 
     reconciler.start({queryClient});
     realtime.emitEvent({
@@ -459,7 +466,14 @@ describe('RealtimeQueryReconciler', () => {
           ?.conversations[0]?.participants,
       ).toContainEqual(addedParticipant),
     );
+    expect(
+      queryClient.getQueryData<{conversation: Conversation}>(conversationQueryKey(conversationId))
+        ?.conversation.participants,
+    ).toContainEqual(addedParticipant);
     expect(queryClient.getQueryState(conversationsQueryKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(conversationQueryKey(conversationId))?.isInvalidated).toBe(
+      true,
+    );
     queryClient.clear();
   });
 
@@ -469,6 +483,7 @@ describe('RealtimeQueryReconciler', () => {
     const reconciler = new RealtimeQueryReconciler(realtime);
     const conversation = createConversation({type: 'GROUP'});
     queryClient.setQueryData(conversationsQueryKey, {conversations: [conversation]});
+    queryClient.setQueryData(conversationQueryKey(conversationId), {conversation});
 
     reconciler.start({queryClient});
     realtime.emitEvent({
@@ -483,6 +498,10 @@ describe('RealtimeQueryReconciler', () => {
           ?.conversations[0]?.participants,
       ).toEqual([conversation.participants[0]]),
     );
+    expect(
+      queryClient.getQueryData<{conversation: Conversation}>(conversationQueryKey(conversationId))
+        ?.conversation.participants,
+    ).toEqual([conversation.participants[0]]);
     queryClient.clear();
   });
 

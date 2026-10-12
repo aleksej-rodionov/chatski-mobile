@@ -26,6 +26,7 @@ function errorMessage(error: unknown, fallback: string) {
 export function ConversationsScreen() {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
+  const [selectedUsers, setSelectedUsers] = useState<UserSummary[]>([]);
   const normalizedSearch = search.trim().toLowerCase();
   const validSearch = userSearchSchema.safeParse(normalizedSearch);
   const profile = useQuery({
@@ -56,6 +57,22 @@ export function ConversationsScreen() {
       setSearch(currentSearch =>
         currentSearch.trim().toLowerCase() === submittedSearch ? '' : currentSearch,
       );
+    },
+  });
+  const createGroup = useMutation({
+    mutationFn: ({participantIds}: {participantIds: string[]; search: string}) =>
+      conversationsApi.createGroup(participantIds),
+    onSuccess: async ({conversation}, {search: submittedSearch}) => {
+      await queryClient.cancelQueries({queryKey: conversationsQueryKey});
+      queryClient.setQueryData<{conversations: Conversation[]}>(conversationsQueryKey, current => ({
+        conversations: [
+          conversation,
+          ...(current?.conversations.filter(item => item.id !== conversation.id) ?? []),
+        ],
+      }));
+      void queryClient.invalidateQueries({queryKey: conversationsQueryKey});
+      setSelectedUsers([]);
+      setSearch(currentSearch => (currentSearch === submittedSearch ? '' : currentSearch));
     },
   });
   const currentUserId = profile.data?.user.id;
@@ -126,14 +143,28 @@ export function ConversationsScreen() {
                 {errorMessage(createDirect.error, 'Could not create the conversation.')}
               </Text>
             ) : null}
+            {createGroup.isError ? (
+              <Text selectable accessibilityLiveRegion="polite" style={styles.error}>
+                {errorMessage(createGroup.error, 'Could not create the group conversation.')}
+              </Text>
+            ) : null}
             {currentUserId
               ? users.map(user => (
                   <UserResult
-                    disabled={createDirect.isPending}
+                    disabled={createDirect.isPending || createGroup.isPending}
                     key={user.id}
-                    onPress={() =>
+                    onStart={() =>
                       createDirect.mutate({participantId: user.id, search: normalizedSearch})
                     }
+                    onToggle={() => {
+                      setSelectedUsers(current =>
+                        current.some(item => item.id === user.id)
+                          ? current.filter(item => item.id !== user.id)
+                          : [...current, user],
+                      );
+                      if (createGroup.isError) createGroup.reset();
+                    }}
+                    selected={selectedUsers.some(item => item.id === user.id)}
                     user={user}
                   />
                 ))
@@ -145,6 +176,52 @@ export function ConversationsScreen() {
               <Text selectable style={styles.hint}>
                 No users found.
               </Text>
+            ) : null}
+            {selectedUsers.length > 0 ? (
+              <View style={styles.groupSelection}>
+                <Text selectable style={styles.hint}>
+                  Group participants
+                </Text>
+                {selectedUsers.map(user => (
+                  <View key={user.id} style={styles.selectedUserRow}>
+                    <Text selectable style={styles.username}>
+                      @{user.username}
+                    </Text>
+                    <Pressable
+                      accessibilityLabel={`Remove @${user.username} from group`}
+                      accessibilityRole="button"
+                      disabled={createGroup.isPending || createDirect.isPending}
+                      onPress={() => {
+                        setSelectedUsers(current =>
+                          current.filter(selected => selected.id !== user.id),
+                        );
+                        if (createGroup.isError) createGroup.reset();
+                      }}
+                      style={({pressed}) => pressed && styles.pressed}
+                    >
+                      <Text style={styles.removeText}>Remove</Text>
+                    </Pressable>
+                  </View>
+                ))}
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={createGroup.isPending || createDirect.isPending}
+                  onPress={() =>
+                    createGroup.mutate({participantIds: selectedUsers.map(user => user.id), search})
+                  }
+                  style={({pressed}) => [
+                    styles.createGroupButton,
+                    (createGroup.isPending || createDirect.isPending) && styles.disabledButton,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  {createGroup.isPending ? (
+                    <ActivityIndicator color="#ffffff" />
+                  ) : (
+                    <Text style={styles.createGroupButtonText}>Create group</Text>
+                  )}
+                </Pressable>
+              </View>
             ) : null}
           </View>
 
@@ -179,25 +256,43 @@ export function ConversationsScreen() {
 
 function UserResult({
   disabled,
-  onPress,
+  onStart,
+  onToggle,
+  selected,
   user,
 }: {
   disabled: boolean;
-  onPress(): void;
+  onStart(): void;
+  onToggle(): void;
+  selected: boolean;
   user: UserSummary;
 }) {
   return (
-    <Pressable
-      accessibilityRole="button"
-      disabled={disabled}
-      onPress={onPress}
-      style={({pressed}) => [styles.userResult, pressed && styles.pressed]}
-    >
+    <View style={styles.userResult}>
       <Text selectable style={styles.username}>
         @{user.username}
       </Text>
-      {disabled ? <ActivityIndicator /> : <Text style={styles.startText}>Start</Text>}
-    </Pressable>
+      <View style={styles.userActions}>
+        <Pressable
+          accessibilityLabel={`@${user.username} ${selected ? 'Remove from group' : 'Add to group'}`}
+          accessibilityRole="button"
+          disabled={disabled}
+          onPress={onToggle}
+          style={({pressed}) => pressed && styles.pressed}
+        >
+          <Text style={styles.selectText}>{selected ? 'Selected' : 'Select'}</Text>
+        </Pressable>
+        <Pressable
+          accessibilityLabel={`@${user.username} Start`}
+          accessibilityRole="button"
+          disabled={disabled}
+          onPress={onStart}
+          style={({pressed}) => pressed && styles.pressed}
+        >
+          {disabled ? <ActivityIndicator /> : <Text style={styles.startText}>Start</Text>}
+        </Pressable>
+      </View>
+    </View>
   );
 }
 
@@ -284,12 +379,24 @@ const styles = StyleSheet.create({
   conversationText: {flex: 1, gap: 4},
   conversationTitle: {color: '#17212b', fontSize: 17, fontWeight: '600'},
   conversationType: {color: '#68727d', fontSize: 14},
+  createGroupButton: {
+    alignItems: 'center',
+    backgroundColor: '#1677ff',
+    borderCurve: 'continuous',
+    borderRadius: 12,
+    justifyContent: 'center',
+    minHeight: 48,
+    paddingHorizontal: 16,
+  },
+  createGroupButtonText: {color: '#ffffff', fontWeight: '700'},
+  disabledButton: {opacity: 0.45},
   empty: {color: '#68727d', paddingVertical: 24, textAlign: 'center'},
   error: {color: '#c5221f', flex: 1},
   errorState: {alignItems: 'center', flexDirection: 'row', gap: 12},
   header: {gap: 20},
   headerActions: {alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between'},
   heading: {color: '#17212b', fontSize: 28, fontWeight: '700'},
+  groupSelection: {gap: 8},
   hint: {color: '#68727d', fontSize: 14},
   input: {
     backgroundColor: '#ffffff',
@@ -306,6 +413,7 @@ const styles = StyleSheet.create({
   profileButton: {padding: 8},
   profileButtonText: {color: '#1677ff', fontSize: 16, fontWeight: '600'},
   retry: {color: '#1677ff', fontWeight: '600'},
+  removeText: {color: '#c5221f', fontWeight: '600'},
   section: {
     backgroundColor: '#f4f6f8',
     borderCurve: 'continuous',
@@ -314,7 +422,15 @@ const styles = StyleSheet.create({
     padding: 16,
   },
   sectionTitle: {color: '#17212b', fontSize: 18, fontWeight: '600'},
+  selectText: {color: '#68727d', fontWeight: '600'},
+  selectedUserRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    minHeight: 40,
+  },
   startText: {color: '#1677ff', fontWeight: '600'},
+  userActions: {alignItems: 'center', flexDirection: 'row', gap: 16},
   userResult: {
     alignItems: 'center',
     backgroundColor: '#ffffff',

@@ -22,7 +22,7 @@ Status values: `todo`, `in progress`, `done`, `blocked`.
 | 16  | done   | Optimistic durable outbox with idempotent retry and REST fallback                    |
 | 17  | done   | Realtime query-cache reconciliation and post-reconnect refetch                       |
 | 18  | done   | Read state and unread-count reconciliation                                           |
-| 19  | todo   | Group conversations, participant management and leaving a group                      |
+| 19  | done   | Group conversations, participant management and leaving a group                      |
 | 20  | todo   | Production hardening: boundaries, diagnostics, accessibility, performance and CI     |
 
 ## Working rule

@@ -30,6 +30,73 @@ describe('conversationsApi', () => {
     );
   });
 
+  it('creates a group conversation with selected participants', async () => {
+    const request = jest
+      .spyOn(authenticatedRestClient, 'request')
+      .mockResolvedValue({conversation: {}});
+
+    await conversationsApi.createGroup([
+      'a8584b33-805d-40d9-854c-50cba835aada',
+      '28d61b1d-4d62-40fa-b10f-7642f8629532',
+    ]);
+
+    expect(request).toHaveBeenCalledWith(
+      '/conversations',
+      expect.objectContaining({
+        json: {
+          participantIds: [
+            'a8584b33-805d-40d9-854c-50cba835aada',
+            '28d61b1d-4d62-40fa-b10f-7642f8629532',
+          ],
+        },
+        method: 'POST',
+      }),
+    );
+  });
+
+  it('loads one conversation by id', async () => {
+    const request = jest
+      .spyOn(authenticatedRestClient, 'request')
+      .mockResolvedValue({conversation: {}});
+    const signal = new AbortController().signal;
+
+    await conversationsApi.get('9160fc10-55dc-4e55-a6f9-dbd1cf1673d7', signal);
+
+    expect(request).toHaveBeenCalledWith(
+      '/conversations/9160fc10-55dc-4e55-a6f9-dbd1cf1673d7',
+      expect.objectContaining({signal}),
+    );
+  });
+
+  it('adds participants to a group conversation', async () => {
+    const request = jest
+      .spyOn(authenticatedRestClient, 'request')
+      .mockResolvedValue({conversation: {}});
+
+    await conversationsApi.addParticipants('9160fc10-55dc-4e55-a6f9-dbd1cf1673d7', [
+      'a8584b33-805d-40d9-854c-50cba835aada',
+    ]);
+
+    expect(request).toHaveBeenCalledWith(
+      '/conversations/9160fc10-55dc-4e55-a6f9-dbd1cf1673d7/participants',
+      expect.objectContaining({
+        json: {participantIds: ['a8584b33-805d-40d9-854c-50cba835aada']},
+        method: 'POST',
+      }),
+    );
+  });
+
+  it('leaves a group conversation', async () => {
+    const request = jest.spyOn(authenticatedRestClient, 'request').mockResolvedValue(undefined);
+
+    await conversationsApi.leave('9160fc10-55dc-4e55-a6f9-dbd1cf1673d7');
+
+    expect(request).toHaveBeenCalledWith(
+      '/conversations/9160fc10-55dc-4e55-a6f9-dbd1cf1673d7/participants/me',
+      expect.objectContaining({method: 'DELETE'}),
+    );
+  });
+
   it('loads conversation messages with the backend cursor pair', async () => {
     const request = jest.spyOn(authenticatedRestClient, 'request').mockResolvedValue({
       messages: [],

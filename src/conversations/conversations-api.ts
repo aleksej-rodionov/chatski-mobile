@@ -24,6 +24,35 @@ export const conversationsApi = {
     });
   },
 
+  createGroup(participantIds: string[]) {
+    return authenticatedRestClient.request('/conversations', {
+      json: {participantIds},
+      method: 'POST',
+      responseSchema: conversationResponseSchema,
+    });
+  },
+
+  get(conversationId: string, signal?: AbortSignal) {
+    return authenticatedRestClient.request(`/conversations/${conversationId}`, {
+      responseSchema: conversationResponseSchema,
+      signal,
+    });
+  },
+
+  addParticipants(conversationId: string, participantIds: string[]) {
+    return authenticatedRestClient.request(`/conversations/${conversationId}/participants`, {
+      json: {participantIds},
+      method: 'POST',
+      responseSchema: conversationResponseSchema,
+    });
+  },
+
+  leave(conversationId: string) {
+    return authenticatedRestClient.request(`/conversations/${conversationId}/participants/me`, {
+      method: 'DELETE',
+    });
+  },
+
   listMessages(conversationId: string, cursor?: MessageCursor | null, signal?: AbortSignal) {
     return authenticatedRestClient.request(`/conversations/${conversationId}/messages`, {
       query: cursor
