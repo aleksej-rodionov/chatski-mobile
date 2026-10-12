@@ -205,6 +205,7 @@ export class MessageOutbox {
 
   async setOwner(ownerId: string | null): Promise<void> {
     const lifecycleGeneration = this.lifecycleGeneration;
+    const previousConversationSuspensions = this.snapshotConversationSuspensions();
 
     await this.runMutation(async () => {
       if (!this.isCurrentLifecycle(lifecycleGeneration)) {
@@ -224,7 +225,6 @@ export class MessageOutbox {
       }
 
       const previousOwnerId = this.ownerId;
-      const previousConversationSuspensions = this.snapshotConversationSuspensions();
       await this.hydrateOwner(ownerId, lifecycleGeneration);
       if (previousOwnerId !== ownerId) {
         this.clearOwnerScopedEphemeralState(previousConversationSuspensions);
