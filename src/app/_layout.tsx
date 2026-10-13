@@ -5,8 +5,13 @@ import {Stack} from 'expo-router/stack';
 
 import {getSessionRouteGuards, SessionProvider, useSession} from '@/auth';
 import '@/config/environment';
+import {AppScreenErrorBoundary} from '@/diagnostics';
 
 void SplashScreen.preventAutoHideAsync();
+
+export const unstable_settings = {
+  screenErrorBoundary: AppScreenErrorBoundary,
+};
 
 export default function RootLayout() {
   return (

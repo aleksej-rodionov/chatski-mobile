@@ -190,6 +190,9 @@ export function ConversationsScreen() {
                     <Pressable
                       accessibilityLabel={`Remove @${user.username} from group`}
                       accessibilityRole="button"
+                      accessibilityState={{
+                        disabled: createGroup.isPending || createDirect.isPending,
+                      }}
                       disabled={createGroup.isPending || createDirect.isPending}
                       onPress={() => {
                         setSelectedUsers(current =>
@@ -205,6 +208,10 @@ export function ConversationsScreen() {
                 ))}
                 <Pressable
                   accessibilityRole="button"
+                  accessibilityState={{
+                    busy: createGroup.isPending,
+                    disabled: createGroup.isPending || createDirect.isPending,
+                  }}
                   disabled={createGroup.isPending || createDirect.isPending}
                   onPress={() =>
                     createGroup.mutate({participantIds: selectedUsers.map(user => user.id), search})
@@ -276,6 +283,7 @@ function UserResult({
         <Pressable
           accessibilityLabel={`@${user.username} ${selected ? 'Remove from group' : 'Add to group'}`}
           accessibilityRole="button"
+          accessibilityState={{disabled, selected}}
           disabled={disabled}
           onPress={onToggle}
           style={({pressed}) => pressed && styles.pressed}
@@ -285,6 +293,7 @@ function UserResult({
         <Pressable
           accessibilityLabel={`@${user.username} Start`}
           accessibilityRole="button"
+          accessibilityState={{busy: disabled, disabled}}
           disabled={disabled}
           onPress={onStart}
           style={({pressed}) => pressed && styles.pressed}
