@@ -3,9 +3,7 @@ type DiagnosticContext = Record<string, boolean | number | string | null | undef
 type DiagnosticEvent = {
   context?: DiagnosticContext;
   error: {
-    message: string;
     name: string;
-    stack?: string;
   };
   severity: 'fatal' | 'recoverable';
 };
@@ -13,14 +11,11 @@ type DiagnosticEvent = {
 function normalizeError(error: unknown): DiagnosticEvent['error'] {
   if (error instanceof Error) {
     return {
-      message: error.message,
       name: error.name,
-      stack: error.stack,
     };
   }
 
   return {
-    message: String(error),
     name: 'NonError',
   };
 }
