@@ -43,6 +43,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "jest --runInBand",
+    "test:ci": "jest --ci --runInBand --watchman=false --forceExit",
     "test:watch": "jest --watch",
     "typecheck": "tsc --noEmit",
     "prepare": "lefthook install"
