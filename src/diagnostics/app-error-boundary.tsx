@@ -10,8 +10,13 @@ export function AppScreenErrorBoundary({error, retry}: ErrorBoundaryProps) {
   }, [error]);
 
   return (
-    <View accessible accessibilityRole="alert" style={styles.container}>
-      <Text selectable style={styles.title}>
+    <View style={styles.container}>
+      <Text
+        selectable
+        accessibilityLabel="Something went wrong. The app hit an unexpected problem."
+        accessibilityRole="alert"
+        style={styles.title}
+      >
         Something went wrong
       </Text>
       <Text selectable style={styles.message}>
