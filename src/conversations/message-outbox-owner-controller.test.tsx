@@ -6,7 +6,7 @@ import {messageOutbox} from '@/conversations';
 import {realtimeConnection, type RealtimeConnectionStatus} from '@/realtime';
 import {usersApi} from '@/users';
 
-import {MessageOutboxOwnerController} from './_layout';
+import {MessageOutboxOwnerController} from './message-outbox-owner-controller';
 
 const user = {
   createdAt: new Date('2026-01-01T00:00:00.000Z'),
