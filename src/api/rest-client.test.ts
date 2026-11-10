@@ -4,10 +4,13 @@ import {createApiErrorFixture} from '../../test/fixtures/api';
 import {RestClient, RestClientError} from './rest-client';
 
 function createResponse(body: unknown, status = 200) {
+  const text = body === undefined ? '' : JSON.stringify(body);
+
   return {
-    json: jest.fn().mockResolvedValue(body),
+    json: jest.fn(async () => JSON.parse(text) as unknown),
     ok: status >= 200 && status < 300,
     status,
+    text: jest.fn().mockResolvedValue(text),
   } as unknown as Response;
 }
 
@@ -42,6 +45,31 @@ describe('RestClient', () => {
 
     await expect(client.request('/auth/logout', {method: 'POST'})).resolves.toBeUndefined();
     expect(response.json).not.toHaveBeenCalled();
+  });
+
+  it('returns undefined for an empty 202 response', async () => {
+    const response = createResponse(undefined, 202);
+    const fetchImplementation = jest.fn().mockResolvedValue(response);
+    const client = createClient(fetchImplementation);
+
+    await expect(
+      client.request('/auth/forgot-password', {json: {email: 'user@example.com'}, method: 'POST'}),
+    ).resolves.toBeUndefined();
+  });
+
+  it('rejects an empty successful response when a response schema is expected', async () => {
+    const response = createResponse(undefined);
+    const fetchImplementation = jest.fn().mockResolvedValue(response);
+    const client = createClient(fetchImplementation);
+
+    const request = client.request('/users/me', {
+      responseSchema: z.object({id: z.string()}),
+    });
+
+    await expect(request).rejects.toMatchObject({
+      code: 'INVALID_RESPONSE',
+      status: 200,
+    });
   });
 
   it('serializes query parameters and skips nullish values', async () => {
@@ -105,7 +133,7 @@ describe('RestClient', () => {
   it('preserves AbortError while parsing a successful response', async () => {
     const abortError = Object.assign(new Error('Aborted'), {name: 'AbortError'});
     const response = createResponse(undefined);
-    jest.mocked(response.json).mockRejectedValue(abortError);
+    jest.mocked(response.text).mockRejectedValue(abortError);
     const fetchImplementation = jest.fn().mockResolvedValue(response);
     const client = createClient(fetchImplementation);
 
@@ -173,7 +201,7 @@ describe('RestClient', () => {
 
   it('normalizes invalid JSON in successful responses', async () => {
     const response = createResponse(undefined);
-    jest.mocked(response.json).mockRejectedValue(new SyntaxError('Unexpected token'));
+    jest.mocked(response.text).mockResolvedValue('<html>not json</html>');
     const fetchImplementation = jest.fn().mockResolvedValue(response);
     const client = createClient(fetchImplementation);
 

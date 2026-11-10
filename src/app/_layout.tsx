@@ -34,10 +34,10 @@ export function RootNavigator() {
 
   return (
     <Stack screenOptions={{headerShown: false}}>
-      <Stack.Protected guard={canAccessApp}>
+      <Stack.Protected guard={canAccessApp} redirectTo="/sign-in">
         <Stack.Screen name="(app)" />
       </Stack.Protected>
-      <Stack.Protected guard={canAccessAuth}>
+      <Stack.Protected guard={canAccessAuth} redirectTo="/">
         <Stack.Screen name="(auth)" />
       </Stack.Protected>
       <Stack.Screen name="reset-password" />

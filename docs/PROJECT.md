@@ -3,7 +3,7 @@
 ## Product
 
 Chatski Mobile is a production-quality portfolio messenger client built with React Native,
-TypeScript, and Expo SDK 57.
+TypeScript, and Expo SDK 58.
 
 Backend source of truth:
 `/Users/alexeyrodionov/Documents/GitHub/chatski-backend`
@@ -14,16 +14,16 @@ Never invent API endpoints or response fields.
 ## Current platform baseline
 
 - Supported platforms: Android and iOS. Web is not a supported target.
-- Expo 57
-- React Native 0.86
-- React 19.2
+- Expo 58
+- React Native 0.88
+- React 19.3
 - TypeScript strict mode
 - Expo Router with routes under `src/app`
 - Development branch: `dev`
 - Feature branches and pull requests target `dev`
 
-Read the exact Expo 57 documentation at
-https://docs.expo.dev/versions/v57.0.0/ before writing code.
+Read the exact Expo 58 documentation at
+https://docs.expo.dev/versions/v58.0.0/ before writing code.
 
 ## Architecture decisions
 

@@ -22,7 +22,7 @@ type SessionStorage = {
 
 type AppStateSource = {
   addEventListener(type: 'change', listener: (state: AppStateStatus) => void): Removable;
-  currentState: AppStateStatus;
+  currentState: string | null | undefined;
 };
 
 type NetworkState = {

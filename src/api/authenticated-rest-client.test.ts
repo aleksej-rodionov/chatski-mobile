@@ -15,10 +15,13 @@ const rotatedTokens: SessionTokens = {
 };
 
 function createResponse(body: unknown, status = 200) {
+  const text = body === undefined ? '' : JSON.stringify(body);
+
   return {
-    json: jest.fn().mockResolvedValue(body),
+    json: jest.fn(async () => JSON.parse(text) as unknown),
     ok: status >= 200 && status < 300,
     status,
+    text: jest.fn().mockResolvedValue(text),
   } as unknown as Response;
 }
 

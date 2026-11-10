@@ -119,7 +119,13 @@ export class RestClient {
     }
 
     try {
-      const body: unknown = await response.json();
+      const text = await response.text();
+
+      if (text.trim() === '' && !responseSchema) {
+        return undefined;
+      }
+
+      const body: unknown = JSON.parse(text);
 
       return responseSchema ? responseSchema.parse(body) : body;
     } catch (error) {
