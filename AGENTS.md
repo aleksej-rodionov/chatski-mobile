@@ -15,3 +15,8 @@ Update `docs/ROADMAP.md` in the same PR when a roadmap item is completed or mate
 
 The backend at `/Users/alexeyrodionov/Documents/GitHub/chatski-backend` is the source of truth for
 API contracts. Do not invent endpoints or fields.
+
+# Git
+
+Commit messages use the format `#<issue_number> <short commit name>`. Take the issue number from
+the start of the current branch name.
