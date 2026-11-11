@@ -82,6 +82,17 @@ describe('RealtimeTransport', () => {
     expect(statuses).toEqual(['idle', 'connecting', 'open']);
   });
 
+  it('reports the server close code with the closed status', () => {
+    const {sockets, transport} = createTransport();
+    const statuses: [string, number | undefined][] = [];
+    transport.subscribeStatus((status, closeCode) => statuses.push([status, closeCode]));
+
+    transport.connect();
+    sockets[0]?.onclose?.({code: 4001, reason: 'Access token expired'} as WebSocketCloseEvent);
+
+    expect(statuses.at(-1)).toEqual(['closed', 4001]);
+  });
+
   it('validates incoming events before notifying subscribers', () => {
     const {sockets, transport} = createTransport();
     const events: unknown[] = [];

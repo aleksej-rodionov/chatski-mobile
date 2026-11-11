@@ -1,4 +1,5 @@
-import {sessionStorage, type SessionSnapshot, type SessionTokens} from '@/auth';
+import {authenticatedRestClient, type FreshSessionTokensOptions} from '@/api';
+import {sessionStorage, type SessionTokens} from '@/auth';
 import {environment} from '@/config/environment';
 import * as Network from 'expo-network';
 import {AppState, type AppStateStatus} from 'react-native';
@@ -16,8 +17,11 @@ type Removable = {remove(): void};
 type Unsubscribe = () => void;
 
 type SessionStorage = {
-  snapshot(): Promise<SessionSnapshot>;
   subscribe(listener: (tokens: SessionTokens | null) => void): Unsubscribe;
+};
+
+type SessionCredentials = {
+  freshSessionTokens(options: FreshSessionTokensOptions): Promise<SessionTokens | null>;
 };
 
 type AppStateSource = {
@@ -40,6 +44,7 @@ type TimerHandle = ReturnType<typeof setTimeout>;
 type RealtimeConnectionOptions = {
   appState?: AppStateSource;
   baseDelayMs?: number;
+  credentials?: SessionCredentials;
   maxDelayMs?: number;
   network?: NetworkSource;
   random?: () => number;
@@ -55,6 +60,9 @@ type RealtimeConnectionOptions = {
 
 export type RealtimeConnectionStatus = 'closed' | 'connecting' | 'offline' | 'open' | 'paused';
 
+/** The server closes with this code when the access token expires or the session is revoked. */
+export const REALTIME_UNAUTHORIZED_CLOSE_CODE = 4001;
+
 export class RealtimeConnection {
   private readonly eventListeners = new Set<Listener<RealtimeEvent>>();
   private readonly errorListeners = new Set<Listener<RealtimeTransportError>>();
@@ -64,6 +72,7 @@ export class RealtimeConnection {
   private networkStateSequence = 0;
   private reconnectAttempt = 0;
   private reconnectTimer: TimerHandle | null = null;
+  private rejectedAccessToken: string | null = null;
   private sessionGeneration = 0;
   private sessionUnsubscribe: Unsubscribe | null = null;
   private started = false;
@@ -74,6 +83,7 @@ export class RealtimeConnection {
   constructor({
     appState = AppState,
     baseDelayMs = 1000,
+    credentials = authenticatedRestClient,
     maxDelayMs = 30000,
     network = Network,
     random = Math.random,
@@ -84,6 +94,7 @@ export class RealtimeConnection {
   }: RealtimeConnectionOptions = {}) {
     this.appState = appState;
     this.baseDelayMs = baseDelayMs;
+    this.credentials = credentials;
     this.maxDelayMs = maxDelayMs;
     this.network = network;
     this.random = random;
@@ -96,6 +107,7 @@ export class RealtimeConnection {
 
   private readonly appState: AppStateSource;
   private readonly baseDelayMs: number;
+  private readonly credentials: SessionCredentials;
   private readonly maxDelayMs: number;
   private readonly network: NetworkSource;
   private readonly random: () => number;
@@ -135,6 +147,7 @@ export class RealtimeConnection {
     });
     this.sessionUnsubscribe = this.session.subscribe(tokens => {
       this.sessionGeneration += 1;
+      this.rejectedAccessToken = null;
       this.closeTransport();
 
       if (tokens === null) {
@@ -207,8 +220,10 @@ export class RealtimeConnection {
     }
 
     const sessionGeneration = this.sessionGeneration;
-    const snapshot = await this.session.snapshot();
-    const tokens = snapshot.tokens;
+    // A refresh publishes the rotated tokens; the session listener then schedules a new attempt.
+    const tokens = await this.credentials.freshSessionTokens({
+      rejectedAccessToken: this.rejectedAccessToken,
+    });
 
     if (
       !this.canConnect() ||
@@ -240,7 +255,9 @@ export class RealtimeConnection {
         this.errorListeners.forEach(listener => listener(error));
       }
     });
-    transport.subscribeStatus(status => this.handleTransportStatus(transport, status));
+    transport.subscribeStatus((status, closeCode) =>
+      this.handleTransportStatus(transport, tokens.accessToken, status, closeCode),
+    );
 
     try {
       transport.connect();
@@ -266,7 +283,9 @@ export class RealtimeConnection {
 
   private handleTransportStatus(
     transport: RealtimeTransport,
+    accessToken: string,
     status: RealtimeTransportStatus,
+    closeCode?: number,
   ): void {
     if (this.transport !== transport) {
       return;
@@ -286,6 +305,12 @@ export class RealtimeConnection {
     if (status === 'closed') {
       this.transport = null;
       this.setStatus(this.networkIsReachable ? 'closed' : 'offline');
+
+      if (closeCode === REALTIME_UNAUTHORIZED_CLOSE_CODE) {
+        this.rejectedAccessToken = accessToken;
+        this.scheduleReconnect(0, {replaceExisting: true});
+        return;
+      }
 
       if (this.canConnect()) {
         this.scheduleReconnect();
