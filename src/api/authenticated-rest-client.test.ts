@@ -1,6 +1,7 @@
 import type {SessionSnapshot, SessionTokens} from '@/auth';
 
 import {createApiErrorFixture} from '../../test/fixtures/api';
+import {createAccessTokenFixture} from '../../test/fixtures/jwt';
 import {AuthenticatedRestClient} from './authenticated-rest-client';
 import {RestClient} from './rest-client';
 
@@ -64,6 +65,8 @@ function createStorage(tokens: SessionTokens | null = initialTokens) {
   };
 }
 
+const now = Date.parse('2026-11-11T12:00:00.000Z');
+
 function createClient(
   fetchImplementation: jest.MockedFunction<typeof fetch>,
   storage = createStorage(),
@@ -74,9 +77,13 @@ function createClient(
   });
 
   return {
-    client: new AuthenticatedRestClient({restClient, storage}),
+    client: new AuthenticatedRestClient({now: () => now, restClient, storage}),
     storage,
   };
+}
+
+function refreshCalls(fetchImplementation: jest.MockedFunction<typeof fetch>) {
+  return fetchImplementation.mock.calls.filter(([url]) => String(url).endsWith('/auth/refresh'));
 }
 
 function getAuthorization(fetchImplementation: jest.MockedFunction<typeof fetch>, call: number) {
@@ -367,5 +374,128 @@ describe('AuthenticatedRestClient', () => {
 
     expect(fetchImplementation).toHaveBeenCalledTimes(1);
     expect(storage.replace).not.toHaveBeenCalled();
+  });
+
+  describe('freshSessionTokens', () => {
+    const validTokens: SessionTokens = {
+      accessToken: createAccessTokenFixture(now + 10 * 60_000),
+      refreshToken: 'valid-refresh-token',
+    };
+
+    it('returns the stored session while the access token stays valid', async () => {
+      const fetchImplementation = jest.fn() as jest.MockedFunction<typeof fetch>;
+      const {client} = createClient(fetchImplementation, createStorage(validTokens));
+
+      await expect(client.freshSessionTokens()).resolves.toEqual(validTokens);
+      expect(fetchImplementation).not.toHaveBeenCalled();
+    });
+
+    it('returns null without a stored session', async () => {
+      const fetchImplementation = jest.fn() as jest.MockedFunction<typeof fetch>;
+      const {client} = createClient(fetchImplementation, createStorage(null));
+
+      await expect(client.freshSessionTokens()).resolves.toBeNull();
+      expect(fetchImplementation).not.toHaveBeenCalled();
+    });
+
+    it('rotates an access token that expires within 30 seconds', async () => {
+      const expiringTokens = {
+        accessToken: createAccessTokenFixture(now + 30_000),
+        refreshToken: 'expiring-refresh-token',
+      };
+      const fetchImplementation = jest.fn().mockResolvedValue(createResponse(rotatedTokens));
+      const {client, storage} = createClient(fetchImplementation, createStorage(expiringTokens));
+
+      await expect(client.freshSessionTokens()).resolves.toEqual(rotatedTokens);
+      expect(refreshCalls(fetchImplementation)).toHaveLength(1);
+      expect(storage.replace).toHaveBeenCalledWith(
+        {revision: 0, tokens: expiringTokens},
+        rotatedTokens,
+      );
+    });
+
+    it('rotates a rejected access token even before it expires', async () => {
+      const fetchImplementation = jest.fn().mockResolvedValue(createResponse(rotatedTokens));
+      const {client} = createClient(fetchImplementation, createStorage(validTokens));
+
+      await expect(
+        client.freshSessionTokens({rejectedAccessToken: validTokens.accessToken}),
+      ).resolves.toEqual(rotatedTokens);
+      expect(refreshCalls(fetchImplementation)).toHaveLength(1);
+    });
+
+    it('keeps a stored token that differs from the rejected one', async () => {
+      const fetchImplementation = jest.fn() as jest.MockedFunction<typeof fetch>;
+      const {client} = createClient(fetchImplementation, createStorage(validTokens));
+
+      await expect(
+        client.freshSessionTokens({rejectedAccessToken: 'previous-access-token'}),
+      ).resolves.toEqual(validTokens);
+      expect(fetchImplementation).not.toHaveBeenCalled();
+    });
+
+    it('does not refresh a just-rotated token again when the device clock runs ahead', async () => {
+      const skewedTokens = {
+        accessToken: createAccessTokenFixture(now - 60_000),
+        refreshToken: 'skewed-refresh-token',
+      };
+      const fetchImplementation = jest.fn().mockResolvedValue(createResponse(skewedTokens));
+      const {client} = createClient(fetchImplementation);
+
+      await expect(client.freshSessionTokens()).resolves.toEqual(skewedTokens);
+      await expect(client.freshSessionTokens()).resolves.toEqual(skewedTokens);
+      expect(refreshCalls(fetchImplementation)).toHaveLength(1);
+
+      fetchImplementation.mockResolvedValue(createResponse(rotatedTokens));
+      await expect(
+        client.freshSessionTokens({rejectedAccessToken: skewedTokens.accessToken}),
+      ).resolves.toEqual(rotatedTokens);
+      expect(refreshCalls(fetchImplementation)).toHaveLength(2);
+    });
+
+    it('shares the refresh with a concurrent REST retry', async () => {
+      let resolveRefresh!: (response: Response) => void;
+      const refreshResponse = new Promise<Response>(resolve => {
+        resolveRefresh = resolve;
+      });
+      const fetchImplementation = jest.fn((url: string | URL | Request) =>
+        String(url).endsWith('/auth/refresh')
+          ? refreshResponse
+          : Promise.resolve(
+              fetchImplementation.mock.calls.length === 1
+                ? createResponse({error: {}}, 401)
+                : createResponse({ok: true}),
+            ),
+      ) as jest.MockedFunction<typeof fetch>;
+      const {client} = createClient(fetchImplementation);
+
+      const request = client.request('/conversations');
+      await waitForFetchCalls(fetchImplementation, 2);
+      const realtimeTokens = client.freshSessionTokens();
+      resolveRefresh(createResponse(rotatedTokens));
+
+      await expect(request).resolves.toEqual({ok: true});
+      await expect(realtimeTokens).resolves.toEqual(rotatedTokens);
+      expect(refreshCalls(fetchImplementation)).toHaveLength(1);
+    });
+
+    it('clears the session when the refresh fails', async () => {
+      const fetchImplementation = jest.fn().mockResolvedValue(
+        createResponse(
+          createApiErrorFixture({
+            code: 'INVALID_REFRESH_TOKEN',
+            message: 'Invalid or expired refresh token',
+            requestId: 'request-refresh',
+          }),
+          401,
+        ),
+      );
+      const {client, storage} = createClient(fetchImplementation, createStorage(validTokens));
+
+      await expect(
+        client.freshSessionTokens({rejectedAccessToken: validTokens.accessToken}),
+      ).rejects.toMatchObject({code: 'INVALID_REFRESH_TOKEN'});
+      expect(storage.clearIfMatches).toHaveBeenCalledWith({revision: 0, tokens: validTokens});
+    });
   });
 });

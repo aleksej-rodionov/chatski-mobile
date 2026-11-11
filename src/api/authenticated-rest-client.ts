@@ -1,3 +1,4 @@
+import {accessTokenExpiresWithin} from '@/auth/access-token';
 import {sessionStorage, type SessionSnapshot, type SessionTokens} from '@/auth/session-storage';
 import {z} from 'zod';
 
@@ -15,20 +16,61 @@ type SessionStorage = {
 };
 
 type AuthenticatedRestClientOptions = {
+  now?: () => number;
   restClient: RestClient;
   storage?: SessionStorage;
 };
 
+export type FreshSessionTokensOptions = {
+  /** Access token the server already rejected; it is refreshed even if it has not expired. */
+  rejectedAccessToken?: string | null;
+};
+
+// Refresh slightly early so a connection does not start with a token about to expire.
+const ACCESS_TOKEN_MIN_VALIDITY_MS = 30_000;
+
 export class AuthenticatedRestClient {
   private readonly refreshPromises = new Map<string, Promise<SessionTokens>>();
+  // Issued by the server moments ago, so it is valid even if the device clock says otherwise.
+  private lastRotatedAccessToken: string | null = null;
 
-  constructor({restClient, storage = sessionStorage}: AuthenticatedRestClientOptions) {
+  constructor({
+    now = Date.now,
+    restClient,
+    storage = sessionStorage,
+  }: AuthenticatedRestClientOptions) {
+    this.now = now;
     this.restClient = restClient;
     this.storage = storage;
   }
 
+  private readonly now: () => number;
   private readonly restClient: RestClient;
   private readonly storage: SessionStorage;
+
+  /**
+   * Returns the stored session, rotating it first when the access token is expired, about to
+   * expire, or was rejected. A token this client just rotated is only refreshed once rejected, so a
+   * skewed device clock cannot cause a refresh loop. Shares the in-flight refresh with REST
+   * requests; a failed refresh clears the session just like a failed REST retry.
+   */
+  async freshSessionTokens({
+    rejectedAccessToken = null,
+  }: FreshSessionTokensOptions = {}): Promise<SessionTokens | null> {
+    const sessionSnapshot = await this.storage.snapshot();
+    const session = sessionSnapshot.tokens;
+
+    if (session === null) {
+      return null;
+    }
+
+    const needsRefresh =
+      session.accessToken === rejectedAccessToken ||
+      (session.accessToken !== this.lastRotatedAccessToken &&
+        accessTokenExpiresWithin(session.accessToken, ACCESS_TOKEN_MIN_VALIDITY_MS, this.now()));
+
+    return needsRefresh ? this.refresh(sessionSnapshot) : session;
+  }
 
   async request<T>(
     path: string,
@@ -101,6 +143,8 @@ export class AuthenticatedRestClient {
         responseSchema: refreshResponseSchema,
       });
 
+      // Set before storing: replace() notifies session listeners that may reconnect right away.
+      this.lastRotatedAccessToken = tokens.accessToken;
       const replaced = await this.storage.replace(sessionSnapshot, tokens);
 
       if (!replaced) {

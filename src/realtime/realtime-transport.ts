@@ -26,11 +26,15 @@ type RealtimeTransportOptions = {
 };
 
 type Listener<T> = (value: T) => void;
+export type RealtimeTransportStatusListener = (
+  status: RealtimeTransportStatus,
+  closeCode?: number,
+) => void;
 
 export class RealtimeTransport {
   private readonly eventListeners = new Set<Listener<RealtimeEvent>>();
   private readonly errorListeners = new Set<Listener<RealtimeTransportError>>();
-  private readonly statusListeners = new Set<Listener<RealtimeTransportStatus>>();
+  private readonly statusListeners = new Set<RealtimeTransportStatusListener>();
   private socket: WebSocket | null = null;
   private status: RealtimeTransportStatus = 'idle';
 
@@ -68,11 +72,11 @@ export class RealtimeTransport {
       this.emitError({cause: event, type: 'socket_error'});
     };
     socket.onmessage = event => this.handleMessage(event.data);
-    socket.onclose = () => {
+    socket.onclose = event => {
       if (this.socket === socket) {
         this.socket = null;
       }
-      this.setStatus('closed');
+      this.setStatus('closed', event.code);
     };
   }
 
@@ -114,7 +118,7 @@ export class RealtimeTransport {
     return () => this.errorListeners.delete(listener);
   }
 
-  subscribeStatus(listener: Listener<RealtimeTransportStatus>): () => void {
+  subscribeStatus(listener: RealtimeTransportStatusListener): () => void {
     this.statusListeners.add(listener);
     listener(this.status);
     return () => this.statusListeners.delete(listener);
@@ -138,8 +142,8 @@ export class RealtimeTransport {
     this.errorListeners.forEach(listener => listener(error));
   }
 
-  private setStatus(status: RealtimeTransportStatus): void {
+  private setStatus(status: RealtimeTransportStatus, closeCode?: number): void {
     this.status = status;
-    this.statusListeners.forEach(listener => listener(status));
+    this.statusListeners.forEach(listener => listener(status, closeCode));
   }
 }

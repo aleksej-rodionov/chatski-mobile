@@ -43,7 +43,9 @@ https://docs.expo.dev/versions/v58.0.0/ before writing code.
 
 ## Backend invariants
 
-- REST auth uses `Authorization: Bearer <accessToken>`.
+- REST and WebSocket auth use `Authorization: Bearer <accessToken>`; `/ws` ignores query tokens.
+- The server closes `/ws` with code `4001` when the access token expires or the password is reset;
+  the client must refresh the token before reconnecting.
 - Errors use `{ error: { code, message, requestId } }`.
 - Login requires a verified email.
 - `clientMessageId` is a client-generated UUID and is idempotent per sender.
