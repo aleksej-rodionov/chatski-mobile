@@ -6,15 +6,55 @@ Read the exact versioned docs at https://docs.expo.dev/versions/v58.0.0/ before 
 
 Before starting a task, read:
 
-- `docs/PROJECT.md` for stable product, backend, and architecture decisions;
-- `docs/ROADMAP.md` for current progress and the next planned task;
+- `docs/PROJECT.md` for stable product, backend, and
+  [architecture decisions](docs/PROJECT.md#architecture-decisions);
 - the linked GitHub issue for task-specific requirements and acceptance criteria.
 
 Keep these files concise. Update `docs/PROJECT.md` only when a durable project decision changes.
-Update `docs/ROADMAP.md` in the same PR when a roadmap item is completed or materially changed.
 
 The backend at `/Users/alexeyrodionov/Documents/GitHub/chatski-backend` is the source of truth for
 API contracts. Do not invent endpoints or fields.
+
+# Definition of done
+
+Each implementation task should:
+
+- be linked to a GitHub issue;
+- live in its own branch and PR targeting `dev`;
+- include proportionate tests;
+- pass all checks below;
+- avoid unrelated refactors.
+
+# Checks
+
+```bash
+npm run format:check
+npm run lint
+npm run typecheck
+npm run test:ci
+```
+
+# Review guidelines
+
+Issue:
+
+- The PR covers every requirement of the linked issue, including its clarifications.
+- Flag changes the issue does not require, including unrelated refactors.
+
+Code:
+
+- Follows the [architecture decisions](docs/PROJECT.md#architecture-decisions) and
+  [backend invariants](docs/PROJECT.md#backend-invariants).
+- Flag API endpoints or fields that the issue or backend contract does not justify.
+- Tests prove the changed behavior; existing tests are not weakened or removed to make checks pass.
+- No secrets, tokens, or other users' personal data in logs, AsyncStorage, or source code.
+- Platform-specific behavior works on both Android and iOS.
+
+Docs:
+
+- `docs/PROJECT.md` is updated in the same PR when a durable project decision changes.
+- `AGENTS.md` is updated when the workflow or checks change.
+- Each rule lives in one place; flag guidance duplicated between `AGENTS.md` and `docs/PROJECT.md`.
 
 # Git
 
