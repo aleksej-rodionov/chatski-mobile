@@ -24,6 +24,7 @@ Status values: `todo`, `in progress`, `done`, `blocked`.
 | 18  | done   | Read state and unread-count reconciliation                                           |
 | 19  | done   | Group conversations, participant management and leaving a group                      |
 | 20  | done   | Production hardening: boundaries, diagnostics, accessibility, performance and CI     |
+| 21  | done   | Release builds: EAS profiles and production API URL                                  |
 
 ## Working rule
 
