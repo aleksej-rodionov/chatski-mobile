@@ -56,6 +56,11 @@ Docs:
 - `AGENTS.md` is updated when the workflow or checks change.
 - Each rule lives in one place; flag guidance duplicated between `AGENTS.md` and `docs/PROJECT.md`.
 
+# Addressing review comments
+
+Verify each review comment against the code before fixing it; reply with the reason when it is not
+valid.
+
 # Git
 
 Commit messages use the format `#<issue_number> <short commit name>`. Take the issue number from
