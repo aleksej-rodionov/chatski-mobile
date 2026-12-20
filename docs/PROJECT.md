@@ -19,6 +19,8 @@ Never invent API endpoints or response fields.
 - React 19.3
 - TypeScript strict mode
 - Expo Router with routes under `src/app`
+- App identifier: `com.godzilo.chatski` for iOS and Android
+- Release builds use EAS profiles in `eas.json`; their API URL is `https://chatski.godzilo.com`
 - Development branch: `dev`
 - Feature branches and pull requests target `dev`
 

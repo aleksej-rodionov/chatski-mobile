@@ -329,7 +329,7 @@ function ConversationRow({
       <Pressable
         accessibilityLabel={title}
         accessibilityRole="button"
-        style={({pressed}) => [styles.conversationRow, pressed && styles.pressed]}
+        style={styles.conversationRow}
       >
         <View style={styles.conversationText}>
           <Text selectable numberOfLines={1} style={styles.conversationTitle}>

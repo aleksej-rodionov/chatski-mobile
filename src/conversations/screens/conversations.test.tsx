@@ -85,6 +85,16 @@ describe('<ConversationsScreen />', () => {
     expect(screen.getByLabelText('2 unread')).toBeOnTheScreen();
   });
 
+  it('lays out a conversation row with the unread badge beside its text', async () => {
+    mockInitialData([conversation]);
+
+    await render(<ConversationsScreen />, {wrapper});
+
+    expect(await screen.findByLabelText('@alice')).toHaveStyle({
+      flexDirection: 'row',
+    });
+  });
+
   it('preserves taps on search results while the keyboard is open', async () => {
     mockInitialData();
 
