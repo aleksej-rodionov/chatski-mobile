@@ -40,7 +40,7 @@ const httpUrlSchema = z
 
 export type Environment = Readonly<{
   apiBaseUrl: string;
-  webSocketBaseUrl: string;
+  webSocketUrl: string;
 }>;
 
 export function createEnvironment(apiBaseUrl: string | undefined): Environment {
@@ -51,7 +51,7 @@ export function createEnvironment(apiBaseUrl: string | undefined): Environment {
 
   return Object.freeze({
     apiBaseUrl: parsedApiBaseUrl,
-    webSocketBaseUrl: webSocketUrl.toString().replace(/\/$/, ''),
+    webSocketUrl: `${webSocketUrl.toString().replace(/\/$/, '')}/ws`,
   });
 }
 

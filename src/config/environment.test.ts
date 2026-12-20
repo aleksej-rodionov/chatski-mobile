@@ -1,17 +1,17 @@
 import {createEnvironment} from './environment';
 
 describe('createEnvironment', () => {
-  it('creates a ws URL from an http URL', () => {
+  it('creates a ws realtime URL from an http URL', () => {
     expect(createEnvironment('http://192.168.1.100:3000')).toEqual({
       apiBaseUrl: 'http://192.168.1.100:3000',
-      webSocketBaseUrl: 'ws://192.168.1.100:3000',
+      webSocketUrl: 'ws://192.168.1.100:3000/ws',
     });
   });
 
-  it('creates a wss URL from an https URL and preserves its path', () => {
+  it('creates a wss realtime URL from an https URL and preserves its path', () => {
     expect(createEnvironment('https://api.example.com/v1/')).toEqual({
       apiBaseUrl: 'https://api.example.com/v1',
-      webSocketBaseUrl: 'wss://api.example.com/v1',
+      webSocketUrl: 'wss://api.example.com/v1/ws',
     });
   });
 

@@ -89,7 +89,7 @@ export class RealtimeConnection {
     random = Math.random,
     session = sessionStorage,
     transportFactory = options => new RealtimeTransport(options),
-    url = environment.webSocketBaseUrl,
+    url = environment.webSocketUrl,
     webSocketFactory,
   }: RealtimeConnectionOptions = {}) {
     this.appState = appState;
