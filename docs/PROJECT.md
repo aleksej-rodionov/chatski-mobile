@@ -24,9 +24,6 @@ Never invent API endpoints or response fields.
 - Development branch: `dev`
 - Feature branches and pull requests target `dev`
 
-Read the exact Expo 58 documentation at
-https://docs.expo.dev/versions/v58.0.0/ before writing code.
-
 ## Architecture decisions
 
 - `src/app` contains route files only.
@@ -56,14 +53,3 @@ https://docs.expo.dev/versions/v58.0.0/ before writing code.
 - `message.ack` is emitted for a deduplicated WebSocket send.
 - Message history uses the pair `beforeCreatedAt` and `beforeId` as its cursor.
 - Other users' email addresses are not exposed in search or conversation DTOs.
-
-## Definition of done
-
-Each implementation task should:
-
-- be linked to a GitHub issue;
-- live in its own branch and PR targeting `dev`;
-- include proportionate tests;
-- pass formatting, lint, typecheck, tests, and relevant Expo checks;
-- update `docs/ROADMAP.md` when status or sequencing changes;
-- avoid unrelated refactors.
